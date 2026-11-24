@@ -762,3 +762,76 @@ def test_writer_grounding_replaces_invented_metrics_when_results_blank():
     results_sec = next(s for s in out.sections if "result" in s.section_name.lower())
     assert results_sec.is_placeholder is True
     assert "[TO BE FILLED:" in results_sec.content
+
+
+# ── Commit 2: Reviewer grounding check with allow-list ────────────────────────
+
+def test_reviewer_allows_legitimate_numbers():
+    """Reviewer allow-lists input numbers, citations [3], Fig. 1, years, and 224x224 dimensions."""
+    inp = ResearchPaperInput(
+        title="Leaf Classifier",
+        problem_statement="Crop diseases hurt agricultural yield around the world.",
+        description="Lightweight leaf disease classification pipeline for mobile devices.",
+        technologies=["TensorFlow", "MobileNetV3"],
+        methodology="Input frames are resized to 224x224 before feature extraction.",
+        results="Achieved 98.2% validation accuracy.",
+    )
+    lit = LiteratureOutput(
+        papers=[
+            PaperReference(ref_number=1, title="R1", authors=["A"], year=2024, source_api="arxiv"),
+            PaperReference(ref_number=2, title="R2", authors=["B"], year=2024, source_api="arxiv"),
+            PaperReference(ref_number=3, title="R3", authors=["C"], year=2024, source_api="arxiv"),
+        ],
+        query_used=["leaf"],
+    )
+    abstract_text = " ".join(["word"] * 120) + " Achieves 98.2% accuracy based on [1], [2], [3]."
+    draft = WriterOutput(
+        abstract=abstract_text,
+        index_terms=["Vision"],
+        sections=[
+            DraftSection(section_name="Introduction", content="Studied in 2024 by prior work [1].", is_placeholder=False),
+            DraftSection(section_name="Related Work", content="Prior work [2] and [3].", is_placeholder=False),
+            DraftSection(section_name="Methodology", content="Images at 224x224 enter Fig. 1.", is_placeholder=False),
+            DraftSection(section_name="Results", content="Evaluated at 98.2% validation accuracy.", is_placeholder=False),
+            DraftSection(section_name="Conclusion", content="Concluded cleanly.", is_placeholder=False),
+        ],
+    )
+    review = asyncio.run(
+        ReviewerAgent().run(draft, lit, figure={"id": "fig1", "caption": "Arch"}, input_data=inp)
+    )
+    assert review.passed is True
+    assert not any(w.severity == "error" for w in review.warnings)
+
+
+def test_reviewer_flags_invented_metrics_and_outperform():
+    """Reviewer flags invented %, MB, ms, epochs, learning rates, and outperform claims as errors."""
+    inp = ResearchPaperInput(
+        title="Leaf Classifier",
+        problem_statement="Crop diseases hurt agricultural yield around the world.",
+        description="Lightweight leaf disease classification pipeline.",
+        technologies=["TensorFlow"],
+        methodology="Images resized to 224x224 train a CNN.",
+        results=None,
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="R1", authors=["A"], year=2024, source_api="arxiv")],
+        query_used=["leaf"],
+    )
+    draft = WriterOutput(
+        abstract=" ".join(["word"] * 115) + " Delivers 94.3% accuracy in 3.2 MB at 90 ms, outperforming baselines [1].",
+        index_terms=["Vision"],
+        sections=[
+            DraftSection(section_name="Introduction", content="Intro [1].", is_placeholder=False),
+            DraftSection(section_name="Related Work", content="Related work [1].", is_placeholder=False),
+            DraftSection(section_name="Methodology", content="Trained 25 epochs at learning rate 1e-4 in Fig. 1.", is_placeholder=False),
+            DraftSection(section_name="Results", content="Results placeholder.", is_placeholder=True),
+            DraftSection(section_name="Conclusion", content="Conclusion.", is_placeholder=False),
+        ],
+    )
+    review = asyncio.run(
+        ReviewerAgent().run(draft, lit, figure={"id": "fig1", "caption": "Arch"}, input_data=inp)
+    )
+    assert review.passed is False
+    error_msgs = " ".join(w.message for w in review.warnings if w.severity == "error")
+    for expected in ("94.3%", "3.2 MB", "90 ms", "25 epochs", "1e-4", "outperforming"):
+        assert expected in error_msgs, f"Expected error for '{expected}' in: {error_msgs}"

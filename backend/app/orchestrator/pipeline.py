@@ -180,7 +180,7 @@ async def run_pipeline(
         # ── 5. Reviewer ───────────────────────────────────────────────────────
         yield _event(STAGE_REVIEWING, "started")
         review = await _timed(
-            reviewer.run(draft, literature, figure=figure_info),
+            reviewer.run(draft, literature, figure=figure_info, input_data=paper_input),
             STAGE_REVIEWING,
         )
         yield _event(STAGE_REVIEWING, "completed", {

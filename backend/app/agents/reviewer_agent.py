@@ -12,7 +12,9 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Dict, Any
 from app.agents.base import BaseAgent
+from app.agents.writer_agent import _norm_for_grounding
 from app.schemas.paper import (
+    ResearchPaperInput,
     WriterOutput,
     LiteratureOutput,
     ReviewerOutput,
@@ -39,6 +41,7 @@ class ReviewerAgent(BaseAgent):
         writer_output: WriterOutput,
         literature: LiteratureOutput,
         figure: Optional[Dict[str, Any]] = None,
+        input_data: Optional[ResearchPaperInput] = None,
     ) -> ReviewerOutput:
         self.log("Reviewing paper for consistency and completeness…")
 
@@ -49,6 +52,7 @@ class ReviewerAgent(BaseAgent):
         warnings += self._check_placeholders(writer_output)
         warnings += self._check_abstract_length(writer_output.abstract)
         warnings += self._check_figures(writer_output, figure)
+        warnings += self._check_ungrounded_claims(writer_output, input_data)
 
         has_errors = any(w.severity == "error" for w in warnings)
         passed = not has_errors
@@ -207,6 +211,92 @@ class ReviewerAgent(BaseAgent):
                     ReviewWarning(
                         severity="warning",
                         message=f"Text cites 'Fig. {num}', but no corresponding figure exists in the paper.",
+                    )
+                )
+
+        return warnings
+
+    # ── Grounding checks ──────────────────────────────────────────────────────
+
+    def _check_ungrounded_claims(
+        self,
+        writer: WriterOutput,
+        input_data: Optional[ResearchPaperInput],
+    ) -> List[ReviewWarning]:
+        """Flag metrics, units, hyperparameters, and comparative claims absent from user input."""
+        if input_data is None:
+            return []
+
+        input_parts = [
+            input_data.title or "",
+            input_data.problem_statement or "",
+            input_data.description or "",
+            " ".join(input_data.technologies or []),
+            input_data.dataset or "",
+            input_data.methodology or "",
+            input_data.results or "",
+            input_data.target_venue or "",
+        ]
+        allowed_norm = _norm_for_grounding(" ".join(input_parts))
+        allowed_compact = allowed_norm.replace(" ", "")
+        results_norm = _norm_for_grounding(input_data.results or "")
+
+        all_text = writer.abstract + " " + " ".join(s.content for s in writer.sections)
+        # Allow-list citations [3], figure refs Fig. 1, years 2024, and dimensions 224x224
+        scan_text = all_text
+        for allow_pat in (
+            r"\[[0-9,\s\-–]+\]",
+            r"(?:Fig\.|Figure)\s*\d+\b",
+            r"\b(?:19|20)\d{2}\b",
+            r"\b\d+\s*[x×]\s*\d+\b",
+        ):
+            scan_text = re.sub(allow_pat, " ", scan_text, flags=re.IGNORECASE)
+
+        metric_patterns = [
+            r"\b\d+(?:\.\d+)?\s*%",
+            r"\b\d+(?:\.\d+)?\s*(?:MB|GB|KB|MiB|GiB|TB)\b",
+            r"\b\d+(?:\.\d+)?\s*(?:ms|msec|milliseconds?)\b",
+            r"\b\d+\s+epochs?\b",
+            r"(?:learning\s+rate(?:\s+of)?|lr)\s*(?:is|=|:)?\s*(?:\d+(?:\.\d+)?\s*[eE][\-–\u2010-\u2012\u2212+]?\d+|0\.\d+)",
+            r"(?<![A-Za-z0-9])\d+(?:\.\d+)?[eE][\-–\u2010-\u2012\u2212]\d+\b",
+            r"\b(?:accuracy|F1(?:[-\s]*score)?|mAP|AUC)\s*(?:of|is|=|:)?\s*\d+(?:\.\d+)?",
+        ]
+
+        warnings: List[ReviewWarning] = []
+        seen_errors: set[str] = set()
+
+        for pat in metric_patterns:
+            for m in re.finditer(pat, scan_text, re.IGNORECASE):
+                token = m.group(0).strip()
+                norm = _norm_for_grounding(token)
+                if norm in allowed_norm or norm.replace(" ", "") in allowed_compact:
+                    continue
+                if norm not in seen_errors:
+                    seen_errors.add(norm)
+                    warnings.append(
+                        ReviewWarning(
+                            severity="error",
+                            message=f"Ungrounded metric or hyperparameter '{token}' is not in user input.",
+                        )
+                    )
+
+        comp_pat = (
+            r"\b(?:significantly\s+)?outperform(?:s|ed|ing)?\b|"
+            r"\bstate[-\u2010-\u2012\u2212\s]+of[-\u2010-\u2012\u2212\s]+the[-\u2010-\u2012\u2212\s]+art\b|"
+            r"\bcompetitive\s+(?:accuracy|performance|results)\b|"
+            r"\bsuperior\s+(?:accuracy|performance|results)\b"
+        )
+        for m in re.finditer(comp_pat, scan_text, re.IGNORECASE):
+            claim = m.group(0).strip()
+            norm = _norm_for_grounding(claim)
+            if results_norm and norm in results_norm:
+                continue
+            if norm not in seen_errors:
+                seen_errors.add(norm)
+                warnings.append(
+                    ReviewWarning(
+                        severity="error",
+                        message=f"Unsupported comparative claim '{claim}' is not backed by user Results.",
                     )
                 )
 
