@@ -20,6 +20,7 @@ const INITIAL_FORM = {
   tool_versions: '',
   limitations: '',
   future_work: '',
+  diagram_type: 'architecture',
 };
 
 const REQUIRED = ['title', 'problem_statement', 'description', 'technologies', 'methodology'];
@@ -340,6 +341,27 @@ export default function ProjectForm({ onSubmitSuccess, onGenerateStart, disabled
             </div>
           );
         })}
+
+        <div className="form-field">
+          <label className="form-label" htmlFor="field-diagram_type">
+            Diagram Type <span className="form-label-optional">(optional)</span>
+          </label>
+          <select
+            id="field-diagram_type"
+            className="form-input"
+            value={form.diagram_type || 'architecture'}
+            onChange={e => handleChange('diagram_type', e.target.value)}
+            disabled={disabled}
+          >
+            <option value="architecture">System Architecture</option>
+            <option value="flowchart">Process Flowchart</option>
+            <option value="data_flow">Data Flow Diagram</option>
+            <option value="sequence">Sequence Diagram</option>
+          </select>
+          <div className="form-hint">
+            IEEE grayscale block diagram style generated in Methodology
+          </div>
+        </div>
       </div>
 
       {/* Actions */}

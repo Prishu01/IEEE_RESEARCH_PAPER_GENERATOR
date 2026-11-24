@@ -20,11 +20,14 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
+from app.agents.diagram_agent import normalize_diagram_type, validate_diagram_spec
 from app.agents.formatter_agent import FormatterAgent
 from app.agents.reviewer_agent import ReviewerAgent
 from app.agents.writer_agent import WriterAgent, align_citations_and_references
+from app.diagrams import render as render_diagram
 from app.orchestrator.pipeline import run_pipeline
 from app.schemas.paper import (
+    DiagramSpecUpdate,
     DraftSection,
     FigureItem,
     FiguresReorderRequest,
@@ -477,6 +480,147 @@ async def remove_paper_figure(paper_id: str, figure_id: str):
     sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
     new_abs, new_secs, numbered_figs = renumber_figures_and_text(
         paper_dict.get("abstract", ""), sections, remaining
+    )
+    paper_dict["figures"] = numbered_figs
+    paper_dict["figure"] = numbered_figs[0] if numbered_figs else None
+
+    refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
+    writer_out = WriterOutput(abstract=new_abs, index_terms=paper_dict.get("index_terms", []), sections=new_secs)
+    updated_paper = await _rebuild_exports_and_review(
+        record, writer_out, LiteratureOutput(papers=refs, query_used=[])
+    )
+    return GeneratedPaperResponse(**updated_paper)
+
+
+# ── Editable Diagram Spec & Custom Diagram Upload ────────────────────────────
+
+
+@router.put("/{paper_id}/diagram", response_model=GeneratedPaperResponse)
+async def update_paper_diagram(paper_id: str, req: DiagramSpecUpdate):
+    """Validate an edited diagram node/edge spec, re-render PNG, update figure & exports."""
+    record = await get_paper_record(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    raw_spec = {
+        "diagram_type": normalize_diagram_type(req.diagram_type),
+        "caption": req.caption,
+        "nodes": req.nodes,
+        "edges": req.edges,
+    }
+    valid_spec, err = validate_diagram_spec(raw_spec)
+    if err or valid_spec is None:
+        raise HTTPException(status_code=400, detail=err or "Invalid diagram specification")
+
+    fname = f"{paper_id}_fig1_{uuid.uuid4().hex[:6]}.png"
+    target_path = resolve_figure_path(fname)
+    rendered = render_diagram(valid_spec, target_path)
+    if not rendered or not Path(rendered).exists():
+        raise HTTPException(status_code=500, detail="Diagram rendering failed")
+
+    paper_dict = record["paper"]
+    paper_dict["diagram_spec"] = valid_spec
+    record["diagram_spec"] = valid_spec
+
+    cur_figs = list(
+        paper_dict.get("figures")
+        or ([paper_dict["figure"]] if paper_dict.get("figure") else [])
+    )
+    replaced = False
+    new_figs: List[Dict[str, Any]] = []
+    for fg in cur_figs:
+        if fg.get("is_diagram") and not replaced:
+            fg_copy = dict(fg)
+            fg_copy["caption"] = valid_spec["caption"]
+            fg_copy["image_path"] = str(target_path)
+            fg_copy["url"] = f"/figures/{fname}"
+            new_figs.append(fg_copy)
+            replaced = True
+        else:
+            new_figs.append(fg)
+
+    if not replaced:
+        new_figs.insert(
+            0,
+            FigureItem(
+                id="fig1",
+                caption=valid_spec["caption"],
+                image_path=str(target_path),
+                url=f"/figures/{fname}",
+                section_name="III. Methodology",
+                figure_number=1,
+                is_diagram=True,
+            ).model_dump(),
+        )
+
+    sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
+    new_abs, new_secs, numbered_figs = renumber_figures_and_text(
+        paper_dict.get("abstract", ""), sections, new_figs
+    )
+    paper_dict["figures"] = numbered_figs
+    paper_dict["figure"] = numbered_figs[0] if numbered_figs else None
+
+    refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
+    writer_out = WriterOutput(abstract=new_abs, index_terms=paper_dict.get("index_terms", []), sections=new_secs)
+    updated_paper = await _rebuild_exports_and_review(
+        record, writer_out, LiteratureOutput(papers=refs, query_used=[])
+    )
+    return GeneratedPaperResponse(**updated_paper)
+
+
+@router.post("/{paper_id}/diagram/upload", response_model=GeneratedPaperResponse)
+async def upload_custom_diagram(
+    paper_id: str,
+    file: UploadFile = File(...),
+    caption: str = Form("System architecture diagram"),
+):
+    """Replace the generated system diagram with a user-uploaded PNG/JPG image."""
+    record = await get_paper_record(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    raw_bytes = await file.read()
+    try:
+        saved_path, fname = validate_and_store_image(raw_bytes, file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    paper_dict = record["paper"]
+    cur_figs = list(
+        paper_dict.get("figures")
+        or ([paper_dict["figure"]] if paper_dict.get("figure") else [])
+    )
+    clean_cap = caption.strip() or "System architecture diagram"
+    replaced = False
+    new_figs: List[Dict[str, Any]] = []
+    for fg in cur_figs:
+        if fg.get("is_diagram") and not replaced:
+            fg_copy = dict(fg)
+            fg_copy["caption"] = clean_cap
+            fg_copy["image_path"] = str(saved_path)
+            fg_copy["url"] = f"/figures/{fname}"
+            new_figs.append(fg_copy)
+            replaced = True
+        else:
+            new_figs.append(fg)
+
+    if not replaced:
+        new_figs.insert(
+            0,
+            FigureItem(
+                id="fig1",
+                caption=clean_cap,
+                image_path=str(saved_path),
+                url=f"/figures/{fname}",
+                section_name="III. Methodology",
+                figure_number=1,
+                is_diagram=True,
+            ).model_dump(),
+        )
+
+    sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
+    new_abs, new_secs, numbered_figs = renumber_figures_and_text(
+        paper_dict.get("abstract", ""), sections, new_figs
     )
     paper_dict["figures"] = numbered_figs
     paper_dict["figure"] = numbered_figs[0] if numbered_figs else None

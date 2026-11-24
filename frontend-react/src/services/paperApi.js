@@ -237,6 +237,49 @@ export async function deletePaperFigure(paperId, figureId) {
   return res.json();
 }
 
+export async function updatePaperDiagram(paperId, spec) {
+  const res = await fetch(
+    `${API_BASE}/${encodeURIComponent(paperId)}/diagram`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(spec),
+    },
+  );
+  if (!res.ok) {
+    let detail = `Diagram update failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function uploadCustomDiagram(paperId, file, caption = '') {
+  const fd = new FormData();
+  fd.append('file', file);
+  if (caption) fd.append('caption', caption);
+
+  const res = await fetch(
+    `${API_BASE}/${encodeURIComponent(paperId)}/diagram/upload`,
+    {
+      method: 'POST',
+      body: fd,
+    },
+  );
+  if (!res.ok) {
+    let detail = `Custom diagram upload failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
 /**
  * Build the JSON payload from form state.
  * Converts technologies string to array, nullifies empty optional fields.
@@ -265,5 +308,6 @@ export function buildPayload(form) {
     tool_versions:       form.tool_versions?.trim() || null,
     limitations:         form.limitations?.trim() || null,
     future_work:         form.future_work?.trim() || null,
+    diagram_type:        form.diagram_type || 'architecture',
   };
 }

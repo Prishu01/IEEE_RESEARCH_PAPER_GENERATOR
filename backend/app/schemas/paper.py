@@ -85,6 +85,17 @@ class ResearchPaperInput(BaseModel):
         default=None,
         description="Planned extensions or future work directions",
     )
+    diagram_type: str = Field(
+        default="architecture",
+        description="Preferred diagram style: architecture | flowchart | data_flow | sequence",
+    )
+
+    @field_validator("diagram_type", mode="before")
+    @classmethod
+    def _normalize_diagram_type(cls, v):
+        allowed = {"architecture", "flowchart", "data_flow", "sequence"}
+        norm = str(v or "architecture").strip().lower().replace("-", "_").replace(" ", "_")
+        return norm if norm in allowed else "architecture"
 
     @field_validator("num_experiments", mode="before")
     @classmethod
@@ -208,6 +219,13 @@ class FigureOrderItem(BaseModel):
 
 class FiguresReorderRequest(BaseModel):
     figures: List[FigureOrderItem]
+
+
+class DiagramSpecUpdate(BaseModel):
+    caption: Optional[str] = None
+    diagram_type: str = "architecture"
+    nodes: List[dict] = Field(..., min_length=1, max_length=10)
+    edges: List[dict] = Field(default_factory=list, max_length=14)
 
 
 # ── History ───────────────────────────────────────────────────────────────────

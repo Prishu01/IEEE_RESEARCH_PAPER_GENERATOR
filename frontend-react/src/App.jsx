@@ -9,6 +9,7 @@ import AgentWorkflow from './components/AgentWorkflow';
 import PaperPreview from './components/PaperPreview';
 import SectionEditor from './components/SectionEditor';
 import FigureManager from './components/FigureManager';
+import DiagramEditor from './components/DiagramEditor';
 import ExportActions from './components/ExportActions';
 import HistoryPage from './components/HistoryPage';
 import PlaceholderPage from './components/PlaceholderPage';
@@ -261,6 +262,14 @@ function GeneratePage() {
         <div className="card card-sm">
           <div className="card-title">Figures & Uploaded Images</div>
           <FigureManager paper={paper} onPaperUpdated={setPaper} />
+        </div>
+      )}
+
+      {/* ── Diagram Editor ───────────────────────────────────────────── */}
+      {paper && (
+        <div className="card card-sm">
+          <div className="card-title">System Diagram Editor</div>
+          <DiagramEditor paper={paper} onPaperUpdated={setPaper} />
         </div>
       )}
 
