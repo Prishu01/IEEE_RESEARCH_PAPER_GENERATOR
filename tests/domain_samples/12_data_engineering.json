@@ -1,0 +1,36 @@
+{
+  "domain": "data_engineering",
+  "input": {
+    "title": "Fault-Tolerant Schema Evolution for Streaming Lakehouse Ingestion",
+    "problem_statement": "Upstream JSON payload changes silently break downstream analytical pipelines and corrupt partitioned columnar tables.",
+    "description": "A deterministic schema validation and compaction pipeline for append-only analytical storage.",
+    "technologies": ["Python", "Apache Spark", "Delta Lake", "SQL"],
+    "dataset": "NYC Yellow Taxi Trip Records",
+    "methodology": "Incoming partitions from NYC Yellow Taxi Trip Records are validated in Python and compacted in Apache Spark into 10 GB target Delta Lake files queried via SQL as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "Apache Spark", "Delta Lake", "SQL", "NYC Yellow Taxi Trip Records", "10 GB"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Lakehouse ACID Table Formats Using Apache Iceberg",
+    "abstract": "Apache Iceberg decouples snapshot metadata from cloud object storage writes.",
+    "authors": ["R. Xin", "M. Armbrust"],
+    "venue": "VLDB",
+    "year": 2021,
+    "source_api": "openalex"
+  },
+  "clean_paragraph": "The streaming ingestion pipeline validates NYC Yellow Taxi Trip Records in Python and writes compacted 10 GB Delta Lake partitions through Apache Spark for SQL analytics as shown in Fig. 1. Prior transactional lakehouse designs analyzed metadata isolation in Apache Iceberg [5]. Compaction throughput and query latency remain [TO BE FILLED: pipeline metrics].",
+  "injected_draft": {
+    "abstract": "Builds schema evolution handling with Python, Apache Spark, Delta Lake, and SQL over NYC Yellow Taxi Trip Records compacted into 10 GB partitions at 120 Mbps ingest. Evaluation remains [TO BE FILLED: compaction speed].",
+    "index_terms": ["data engineering", "lakehouse", "Apache Spark"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Unplanned upstream schema drift disrupts analytical warehouse pipelines [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "ACID table metadata layouts were studied in Apache Iceberg [5]. Other stacks rely on Snowflake and Airflow.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "As shown in Fig. 1, Python and Apache Spark validate NYC Yellow Taxi Trip Records into 10 GB Delta Lake tables queried via SQL with DuckDB.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Orchestrated with Python, Apache Spark, Delta Lake, SQL, Kubernetes, and Kafka.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Ingestion sustains 120 Mbps throughput at 450 ms tail query latency.", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Presents the Python, Apache Spark, Delta Lake, and SQL design awaiting [TO BE FILLED: benchmark].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["120 Mbps", "Snowflake", "Airflow", "DuckDB", "Kubernetes", "Kafka", "450 ms"]
+}

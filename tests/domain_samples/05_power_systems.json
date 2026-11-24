@@ -1,0 +1,36 @@
+{
+  "domain": "power_systems",
+  "input": {
+    "title": "Transient Fault Screening in Inverter-Dominated Microgrids",
+    "problem_statement": "High penetration of distributed inverters lowers short-circuit fault current levels, blinding conventional overcurrent relays.",
+    "description": "A time-frequency fault detection pipeline for protecting inverter-rich distribution microgrids.",
+    "technologies": ["MATLAB", "Python"],
+    "dataset": null,
+    "methodology": "Simulated bus voltage and current waveforms are transformed into spectral energy features in MATLAB and Python for relay trip classification as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["MATLAB", "Python"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Wavelet Packet Fault Localization on IEEE-39 Power Networks",
+    "abstract": "IEEE-39 transient simulations benchmark fast microgrid protection logic.",
+    "authors": ["S. Bose", "P. Kundur"],
+    "venue": "IEEE Transactions on Power Delivery",
+    "year": 2022,
+    "source_api": "openalex"
+  },
+  "clean_paragraph": "The microgrid protection workflow combines MATLAB signal synthesis and Python classification across bus waveforms illustrated in Fig. 1. Prior wavelet studies evaluated protection sensitivity on IEEE-39 systems [5]. Relay trip delay and fault discrimination accuracy remain [TO BE FILLED: protection metrics].",
+  "injected_draft": {
+    "abstract": "Presents microgrid fault detection built with MATLAB and Python reaching sub-4.2 ms detection latency across 13.8 kV feeders. Metrics remain [TO BE FILLED: clearing time].",
+    "index_terms": ["microgrid", "fault detection", "protection"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Inverter-based generation challenges traditional overcurrent protection relays [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Transient protection on IEEE-39 buses used wavelet packet decomposition [5]. Other models executed inside PSCAD and Simulink.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "Shown in Fig. 1, MATLAB and Python extract spectral features on IEEE-14 topologies running at 60 Hz and 1.8 MW load.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Prototyped in MATLAB, Python, and PMU telemetry adapters.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Fault detection demonstrates superior accuracy with 4.2 ms response, pending [TO BE FILLED: precision].", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Outlines the MATLAB and Python relay workflow pending [TO BE FILLED: validation].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["4.2 ms", "13.8 kV", "PSCAD", "Simulink", "IEEE-14", "60 Hz", "1.8 MW", "PMU"]
+}

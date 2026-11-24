@@ -1,0 +1,36 @@
+{
+  "domain": "biomedical",
+  "input": {
+    "title": "Automated Cardiac Arrhythmia Classification From Ambulatory ECG Signals",
+    "problem_statement": "Manual beat-by-beat inspection of long-duration ambulatory electrocardiogram recordings fatigues clinicians and delays triage.",
+    "description": "A deep learning waveform screening pipeline that categorizes beat morphologies across ambulatory cardiac recordings.",
+    "technologies": ["Python", "PyTorch", "WFDB", "SciPy"],
+    "dataset": "MIT-BIH Arrhythmia Database",
+    "methodology": "Ambulatory cardiac waveforms from MIT-BIH Arrhythmia Database are loaded via WFDB, bandpass filtered with SciPy, resampled at 360 Hz, and classified in PyTorch as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "PyTorch", "WFDB", "SciPy", "MIT-BIH Arrhythmia Database", "360 Hz"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Cross-Patient Atrial Fibrillation Screening Using PTB-XL Recordings",
+    "abstract": "PTB-XL waveforms support cross-patient clinical rhythm generalization studies.",
+    "authors": ["P. Wagner", "N. Strodthoff"],
+    "venue": "IEEE Journal of Biomedical and Health Informatics",
+    "year": 2022,
+    "source_api": "crossref"
+  },
+  "clean_paragraph": "The cardiac classifier parses MIT-BIH Arrhythmia Database waveforms using WFDB, SciPy, Python, and PyTorch at a 360 Hz sampling rate as illustrated in Fig. 1. Generalization trends on PTB-XL waveforms motivated patient-independent splits [5]. Beat classification sensitivity and specificity remain [TO BE FILLED: clinical metrics].",
+  "injected_draft": {
+    "abstract": "Implements ECG arrhythmia classification using Python, PyTorch, WFDB, and SciPy on MIT-BIH Arrhythmia Database signals at 360 Hz, yielding 98.7% sensitivity. Evaluation remains [TO BE FILLED: specificity].",
+    "index_terms": ["ECG", "arrhythmia", "deep learning"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Ambulatory cardiac monitoring benefits from automated morphology triage [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Cross-patient studies evaluated rhythm screening across PTB-XL datasets [5]. Other pipelines leveraged PhysioNet-2017 and BioBERT encoders.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "As shown in Fig. 1, MIT-BIH Arrhythmia Database segments loaded via WFDB and SciPy at 360 Hz use 256-dimensional features and 12-lead projections.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Implemented in Python, PyTorch, Keras, and TensorFlow 2.13.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Across 500 patients, sensitivity reached 98.7%, while clinical trials remain [TO BE FILLED: evaluation].", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Summarizes the Python, WFDB, SciPy, and PyTorch workflow awaiting [TO BE FILLED: clinical validation].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["98.7%", "PhysioNet-2017", "BioBERT", "256-dimensional", "12-lead", "Keras", "TensorFlow 2.13", "500 patients"]
+}

@@ -1,0 +1,36 @@
+{
+  "domain": "finance",
+  "input": {
+    "title": "Interpretable Consumer Credit Default Risk Scoring Under Regime Shifts",
+    "problem_statement": "Static credit risk scorecards degrade rapidly during macroeconomic downturns and lack feature-level auditability for regulators.",
+    "description": "An interpretable tabular risk scoring workflow using gradient boosting over borrower repayment histories.",
+    "technologies": ["Python", "XGBoost", "Pandas", "FastAPI"],
+    "dataset": "LendingClub Loan Default Records",
+    "methodology": "Borrower profiles from LendingClub Loan Default Records are cleaned in Pandas across 50 features and scored with XGBoost exposed via FastAPI as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "XGBoost", "Pandas", "FastAPI", "LendingClub Loan Default Records", "50 features"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Credit Risk Assessment Using LightGBM and Shapley Explanations",
+    "abstract": "LightGBM paired with Shapley attributions improves regulatory transparency in default scoring.",
+    "authors": ["Y. Chen", "D. Wu"],
+    "venue": "IEEE Access",
+    "year": 2023,
+    "source_api": "openalex"
+  },
+  "clean_paragraph": "The default scoring pipeline processes LendingClub Loan Default Records using Pandas, Python, and XGBoost over 50 features before serving risk estimates via FastAPI as illustrated in Fig. 1. Prior interpretable credit studies combined LightGBM with feature attributions [5]. Discrimination AUC and calibration loss remain [TO BE FILLED: evaluation metrics].",
+  "injected_draft": {
+    "abstract": "Presents a credit risk scorer built with Python, Pandas, XGBoost, and FastAPI on LendingClub Loan Default Records using 50 features, attaining 0.91 AUC and 92.5% accuracy. Quantitative calibration remains [TO BE FILLED: precision].",
+    "index_terms": ["credit risk", "XGBoost", "finance"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Transparent borrower risk assessment reduces default uncertainty for lenders [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Prior credit modeling incorporated LightGBM for transparent scoring [5]. Subsequent tests used FinBERT and Bloomberg news feeds.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "Shown in Fig. 1, LendingClub Loan Default Records undergo preprocessing in Pandas across 50 features and XGBoost inference with SMOTE and 200 trees.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Implemented using Python, XGBoost, Pandas, FastAPI, Streamlit, and scikit-learn.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Early assessments indicate strong default separation at 92.5% accuracy across 10,000 borrowers.", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Describes the Python, Pandas, XGBoost, and FastAPI workflow pending [TO BE FILLED: validation].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["92.5%", "0.91", "FinBERT", "Bloomberg", "SMOTE", "200", "Streamlit", "scikit-learn", "10,000"]
+}

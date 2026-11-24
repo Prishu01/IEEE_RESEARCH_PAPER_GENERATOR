@@ -1,0 +1,36 @@
+{
+  "domain": "nlp",
+  "input": {
+    "title": "Semantic Clause Retrieval for Regulatory Compliance Auditing",
+    "problem_statement": "Legal reviewers spend excessive hours manually cross-checking regulatory clauses across scattered compliance manuals.",
+    "description": "A natural language retrieval workflow that aligns contract clauses with statutory compliance rules.",
+    "technologies": ["Python", "Transformers"],
+    "dataset": null,
+    "methodology": "Contract clauses are tokenized, encoded into dense representations, and ranked for compliance relevance as illustrated in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "Transformers"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Legal-BERT: Domain Adaptation of Language Models for Legal Text",
+    "abstract": "Legal-BERT captures statutory terminology across regulatory corpora.",
+    "authors": ["I. Chalkidis"],
+    "venue": "EMNLP",
+    "year": 2021,
+    "source_api": "semantic_scholar"
+  },
+  "clean_paragraph": "The compliance pipeline leverages Python and Transformers to encode contract documents and retrieve matching clauses as illustrated in Fig. 1. Prior work on Legal-BERT studied domain adaptation across regulatory corpora [5]. Retrieval recall and precision remain [TO BE FILLED: retrieval metrics].",
+  "injected_draft": {
+    "abstract": "Presents a regulatory clause retriever built with Python and Transformers achieving competitive accuracy. Evaluation remains [TO BE FILLED: precision].",
+    "index_terms": ["NLP", "compliance", "retrieval"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Legal teams require automated clause mapping across regulatory manuals [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Earlier domain adaptation studies explored Legal-BERT on statutory text [5]. Recent trials tested DeBERTa-v3-large on CUAD documents.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "As shown in Fig. 1, documents are split into 512-token chunks with 768-dimensional vectors and top-k (k=8) search trained over 100 epochs at learning rate 2e-5.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Implemented using Python, Transformers, and ChromaDB.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Initial evaluations show effective clause matching awaiting [TO BE FILLED: F1 score].", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "The Python and Transformers architecture awaits [TO BE FILLED: evaluation].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["512-token", "768-dimensional", "k=8", "DeBERTa-v3-large", "ChromaDB", "CUAD", "100 epochs", "2e-5"]
+}

@@ -1,0 +1,36 @@
+{
+  "domain": "iot",
+  "input": {
+    "title": "Low-Power Smart Irrigation Telemetry and Soil Moisture Alerting",
+    "problem_statement": "Smallholder farms lack automated field telemetry to schedule irrigation cycles without wasting groundwater.",
+    "description": "A wireless agricultural sensing workflow that aggregates field soil readings and triggers threshold irrigation alerts.",
+    "technologies": ["C++", "Arduino"],
+    "dataset": null,
+    "methodology": "Field controller nodes read capacitive moisture levels and transmit threshold notifications to a central aggregator as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["C++", "Arduino"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "LoRaWAN-Enabled Precision Irrigation Telemetry Networks",
+    "abstract": "LoRaWAN nodes conserve field battery energy during seasonal agricultural monitoring.",
+    "authors": ["M. Silva", "K. Tan"],
+    "venue": "IEEE Internet of Things Journal",
+    "year": 2022,
+    "source_api": "openalex"
+  },
+  "clean_paragraph": "The smart irrigation system uses C++ firmware on Arduino microcontrollers to sample soil conditions and send alerts as shown in Fig. 1. Prior agricultural telemetry studies utilized LoRaWAN connectivity for wide-area monitoring [5]. Power draw and packet delivery metrics remain [TO BE FILLED: field evaluation].",
+  "injected_draft": {
+    "abstract": "Designs a smart irrigation node with C++ and Arduino delivering 99.2% packet reliability over ESP32-S3 telemetry. Field metrics remain [TO BE FILLED: battery life].",
+    "index_terms": ["IoT", "irrigation", "telemetry"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Precision field monitoring reduces groundwater waste across rural farms [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Prior LoRaWAN irrigation deployments conserved battery energy seasonally [5]. Other setups polled DHT22 modules every 50 Hz.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "As shown in Fig. 1, C++ firmware on Arduino transmits MQTT packets stored in InfluxDB under 3.3 V and 250 mA profiles.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Built with C++, Arduino, ESP32-S3, and 18 ms sleep wakeups.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Early results suggest low power consumption awaiting [TO BE FILLED: power draw].", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Summarizes the C++ and Arduino workflow pending [TO BE FILLED: field evaluation].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["99.2%", "ESP32-S3", "MQTT", "InfluxDB", "50 Hz", "3.3 V", "250 mA", "DHT22", "18 ms"]
+}

@@ -1,0 +1,36 @@
+{
+  "domain": "education",
+  "input": {
+    "title": "Adaptive Formative Quiz Generation for Undergraduate STEM Courses",
+    "problem_statement": "Static question banks fail to diagnose individual prerequisite misconceptions during large introductory engineering lectures.",
+    "description": "A concept-tagged formative assessment workflow that sequences practice hints based on student mastery.",
+    "technologies": ["Python", "React"],
+    "dataset": null,
+    "methodology": "Concept mastery states guide adaptive quiz sequencing delivered to learners in a React frontend backed by Python as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "React"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Deep Knowledge Tracing for Personalized Student Mastery Modeling",
+    "abstract": "Assistments response logs track evolving student skill mastery probabilities.",
+    "authors": ["C. Piech"],
+    "venue": "NeurIPS",
+    "year": 2020,
+    "source_api": "openalex"
+  },
+  "clean_paragraph": "The formative quiz platform uses a React interface connected to a Python sequencing engine as shown in Fig. 1. Related adaptive tutoring work modeled sequential mastery trajectories from Assistments logs [5]. Learning gain and quiz completion times remain [TO BE FILLED: learning gain].",
+  "injected_draft": {
+    "abstract": "Presents an adaptive STEM quiz system built with Python and React yielding 28% learning gain improvement. Assessment results remain [TO BE FILLED: retention score].",
+    "index_terms": ["education", "adaptive quizzing", "STEM"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Large undergraduate lectures need personalized misconception feedback [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Prior student modeling leveraged Assistments interaction traces [5]. Several universities deploy Moodle and Canvas plugins.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "As shown in Fig. 1, Python and React sequence items with BKT updates across 120 students.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Deployed using Python, React, PostgreSQL, and FastAPI.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Initial pilot studies demonstrate the feasibility of adaptive hinting across 28% score gains.", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Summarizes the Python and React tutor pending [TO BE FILLED: classroom evaluation].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["28%", "Moodle", "Canvas", "BKT", "120 students", "PostgreSQL", "FastAPI"]
+}

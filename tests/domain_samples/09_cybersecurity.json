@@ -1,0 +1,36 @@
+{
+  "domain": "cybersecurity",
+  "input": {
+    "title": "Flow-Based Lateral Movement Intrusion Detection for Enterprise Networks",
+    "problem_statement": "Signature-based firewalls miss low-and-slow credential pivoting across internal enterprise subnets.",
+    "description": "A network flow anomaly classifier that detects lateral reconnaissance behavior.",
+    "technologies": ["Python", "Scapy", "scikit-learn", "Kafka"],
+    "dataset": "CIC-IDS2017 Network Intrusion Dataset",
+    "methodology": "NetFlow telemetry from CIC-IDS2017 Network Intrusion Dataset is parsed with Scapy over 60 seconds aggregation windows and scored in scikit-learn via Kafka as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "Scapy", "scikit-learn", "Kafka", "CIC-IDS2017 Network Intrusion Dataset", "60 seconds"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Benchmarking Intrusion Classifiers on NSL-KDD Network Flows",
+    "abstract": "NSL-KDD remains a canonical reference benchmark alongside modern capture traces.",
+    "authors": ["M. Tavallaee"],
+    "venue": "IEEE Symposium on Computational Intelligence",
+    "year": 2020,
+    "source_api": "semantic_scholar"
+  },
+  "clean_paragraph": "The lateral movement detector ingests CIC-IDS2017 Network Intrusion Dataset streams through Kafka, Scapy, Python, and scikit-learn across 60 seconds windows as illustrated in Fig. 1. Historical classifier evaluations examined NSL-KDD flow distributions [5]. False positive rate and detection latency remain [TO BE FILLED: intrusion metrics].",
+  "injected_draft": {
+    "abstract": "Proposes an intrusion detector using Python, Scapy, scikit-learn, and Kafka on CIC-IDS2017 Network Intrusion Dataset over 60 seconds windows achieving 99.4% accuracy. Evaluation remains [TO BE FILLED: false alarm rate].",
+    "index_terms": ["cybersecurity", "intrusion detection", "Kafka"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Enterprise subnets face stealthy lateral credential pivoting attacks [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Early classifiers evaluated flow alerts over NSL-KDD benchmarks [5]. Other tools integrated Snort 2.9 and Zeek sensors.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "In Fig. 1, CIC-IDS2017 Network Intrusion Dataset packets parsed by Scapy across 60 seconds intervals stream through Kafka to scikit-learn with 42-dimensional encodings.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Built with Python, Scapy, scikit-learn, Kafka, Redis, and ElasticSearch.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Evaluation across 50,000 packets achieves 99.4% detection rate.", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Outlines the Python, Scapy, scikit-learn, and Kafka detector pending [TO BE FILLED: live audit].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["99.4%", "Snort 2.9", "Zeek", "42-dimensional", "Redis", "ElasticSearch", "50,000 packets"]
+}

@@ -1,0 +1,36 @@
+{
+  "domain": "networking",
+  "input": {
+    "title": "Programmable Data-Plane Heavy-Hitter Flow Scheduling",
+    "problem_statement": "Static queue management in enterprise switches amplifies tail latency when elephant flows burst alongside latency-sensitive traffic.",
+    "description": "A software-defined traffic engineering controller that identifies heavy-hitter flows in the data plane.",
+    "technologies": ["Python", "P4", "Mininet", "OpenFlow"],
+    "dataset": "CAIDA Anonymized Internet Traces",
+    "methodology": "Data-plane switch programs in P4 and Mininet track flow byte counts over a 10 ms telemetry window under OpenFlow control as illustrated in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "P4", "Mininet", "OpenFlow", "CAIDA Anonymized Internet Traces", "10 ms"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Line-Rate Queue Telemetry Using Barefoot Tofino Switches",
+    "abstract": "Tofino switch pipelines expose queue occupancy at microsecond granularity.",
+    "authors": ["A. Gupta", "J. Rexford"],
+    "venue": "ACM SIGCOMM",
+    "year": 2021,
+    "source_api": "crossref"
+  },
+  "clean_paragraph": "The flow scheduler integrates Python, P4, Mininet, and OpenFlow evaluated against CAIDA Anonymized Internet Traces using a 10 ms telemetry window in Fig. 1. Prior hardware switches leveraged Barefoot Tofino pipelines for queue observation [5]. Throughput and flow completion time remain [TO BE FILLED: network metrics].",
+  "injected_draft": {
+    "abstract": "Proposes programmable flow scheduling using Python, P4, Mininet, and OpenFlow on CAIDA Anonymized Internet Traces with a 10 ms telemetry window achieving 99.1% detection accuracy. Evaluation remains [TO BE FILLED: tail latency].",
+    "index_terms": ["SDN", "P4", "flow scheduling"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Bursting heavy-hitter flows degrade interactive network latency [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Earlier programmable switches deployed Barefoot Tofino pipelines for telemetry [5]. Other studies used NS-3 and BGP routing tables.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "In Fig. 1, P4 switch logic inside Mininet aggregates counts over a 10 ms telemetry window coordinated by OpenFlow over CAIDA Anonymized Internet Traces.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Engineered using Python, P4, Mininet, OpenFlow, DPDK, and Cisco Nexus across 100 Gbps links with 64-byte headers.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Throughput improves with 2.4 μs processing delay, though metrics remain [TO BE FILLED: latency].", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Summarizes the P4 and OpenFlow design awaiting [TO BE FILLED: evaluation].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["99.1%", "NS-3", "BGP", "DPDK", "Cisco Nexus", "100 Gbps", "64-byte", "2.4 μs"]
+}

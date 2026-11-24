@@ -1,0 +1,36 @@
+{
+  "domain": "robotics",
+  "input": {
+    "title": "Collision-Free Autonomous Warehouse Mobile Robot Navigation",
+    "problem_statement": "Dynamic obstacles in narrow warehouse aisles cause frequent planner deadlocks and unsafe stopping maneuvers.",
+    "description": "A local obstacle avoidance planner combining range sensing with kinematic trajectory rollouts.",
+    "technologies": ["Python", "ROS2"],
+    "dataset": null,
+    "methodology": "Range observations are converted into local costmaps inside ROS2 to select collision-free velocity commands as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "ROS2"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Dynamic Window Navigation Using Gazebo Warehouse Simulations",
+    "abstract": "Gazebo worlds validate reactive mobile robot obstacle avoidance.",
+    "authors": ["D. Fox", "W. Burgard"],
+    "venue": "IEEE Robotics and Automation Letters",
+    "year": 2021,
+    "source_api": "crossref"
+  },
+  "clean_paragraph": "The warehouse navigation stack uses Python and ROS2 to transform local range scans into velocity commands as shown in Fig. 1. Prior mobile robotics benchmarks validated obstacle avoidance maneuvers inside Gazebo simulations [5]. Path smoothness and collision rate remain [TO BE FILLED: navigation metrics].",
+  "injected_draft": {
+    "abstract": "Designs an autonomous robot planner with Python and ROS2 delivering 98.5% collision avoidance at 2.1 m/s velocity. Metrics remain [TO BE FILLED: path efficiency].",
+    "index_terms": ["robotics", "navigation", "ROS2"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Mobile robots operating in cluttered aisles require fast obstacle evasion [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Reactive avoidance strategies were benchmarked in Gazebo environments [5]. Other works deployed TurtleBot3 with RPLIDAR scanners.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "Shown in Fig. 1, ROS2 computes trajectories from 25 cm safety buffers and 150 mm wheelbases.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Implemented using Python, ROS2, MoveIt, and Docker.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Preliminary evaluations demonstrate smooth turns across 40 trials.", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Summarizes the Python and ROS2 planner awaiting [TO BE FILLED: hardware trials].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["98.5%", "2.1", "TurtleBot3", "RPLIDAR", "25 cm", "150 mm", "MoveIt", "Docker", "40 trials"]
+}

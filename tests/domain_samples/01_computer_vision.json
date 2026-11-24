@@ -1,0 +1,36 @@
+{
+  "domain": "computer_vision",
+  "input": {
+    "title": "Automated Road Surface Crack Detection Using Multi-Scale Visual Features",
+    "problem_statement": "Manual highway pavement inspection is slow and misses early micro-cracks under varying illumination.",
+    "description": "An automated vision pipeline for classifying road surface cracks from vehicle-mounted camera feeds.",
+    "technologies": ["Python", "OpenCV", "ResNet-50", "FastAPI"],
+    "dataset": "RDD2022 Road Damage Dataset",
+    "methodology": "Captured dashcam frames undergo adaptive thresholding in OpenCV and binary road defect classification with ResNet-50 at 30 FPS input sampling as illustrated in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["Python", "OpenCV", "ResNet-50", "FastAPI", "RDD2022 Road Damage Dataset", "30 FPS"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "Real-Time Road Surface Defect Detection Using MobileNetV3",
+    "abstract": "MobileNetV3 achieves compact visual feature extraction for asphalt crack screening.",
+    "authors": ["L. Zhang", "R. Patel"],
+    "venue": "IEEE Transactions on Intelligent Transportation Systems",
+    "year": 2023,
+    "source_api": "openalex"
+  },
+  "clean_paragraph": "The proposed road inspection workflow uses Python, OpenCV, and ResNet-50 on the RDD2022 Road Damage Dataset at 30 FPS sampling as illustrated in Fig. 1. Prior defect screening benchmarks with MobileNetV3 motivated lightweight visual feature extraction [5]. Inference services are exposed through FastAPI, while quantitative accuracy and latency metrics remain [TO BE FILLED: accuracy].",
+  "injected_draft": {
+    "abstract": "Presents a road surface crack detection pipeline using Python, OpenCV, ResNet-50, and FastAPI on the RDD2022 Road Damage Dataset at 30 FPS. Benchmarks show 96.4% accuracy and 14.2 ms inference latency, outperforming state-of-the-art detectors. Further results are [TO BE FILLED: validation metrics].",
+    "index_terms": ["computer vision", "crack detection", "ResNet-50"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Automated pavement inspection addresses safety gaps in manual road surveys [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Prior MobileNetV3 studies extracted lightweight asphalt defect representations [5]. Another baseline used YOLOv8-nano on 12,400 images without verification.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "Dashcam frames from the RDD2022 Road Damage Dataset are preprocessed with OpenCV and classified via ResNet-50 at 30 FPS sampling in Fig. 1.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Built with Python, OpenCV, FastAPI, PyTorch 2.1, TensorRT, and NVIDIA Jetson Orin.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Preliminary evaluations demonstrate strong crack segmentation at 96.4% accuracy and 14.2 ms latency.", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Summarizes the Python, OpenCV, ResNet-50, and FastAPI architecture. Experimental metrics remain [TO BE FILLED: evaluation].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["96.4%", "14.2 ms", "YOLOv8-nano", "12,400 images", "PyTorch 2.1", "TensorRT", "NVIDIA Jetson Orin"]
+}

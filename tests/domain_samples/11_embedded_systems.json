@@ -1,0 +1,36 @@
+{
+  "domain": "embedded_systems",
+  "input": {
+    "title": "Deterministic On-Device Vibration Anomaly Detection for Industrial Motors",
+    "problem_statement": "Continuous raw vibration streaming saturates factory wireless links before predictive maintenance alerts can be raised.",
+    "description": "A bare-metal microcontroller spectral screening workflow for induction motor bearings.",
+    "technologies": ["C", "CMSIS-DSP"],
+    "dataset": null,
+    "methodology": "Periodic vibration frames undergo fixed-point frequency transforms via CMSIS-DSP in C inside a bounded interrupt loop as shown in Fig. 1.",
+    "results": null
+  },
+  "must_preserve": ["C", "CMSIS-DSP"],
+  "cited_ref": {
+    "ref_number": 5,
+    "title": "TinyML Bearing Fault Screening on Cortex-M4 Controllers",
+    "abstract": "Cortex-M4 fixed-point pipelines minimize RAM overhead during vibration inspection.",
+    "authors": ["H. Kim", "J. Park"],
+    "venue": "IEEE Transactions on Industrial Electronics",
+    "year": 2023,
+    "source_api": "crossref"
+  },
+  "clean_paragraph": "The embedded monitoring firmware executes fixed-point transforms in C using CMSIS-DSP within bounded interrupt cycles as shown in Fig. 1. Prior TinyML vibration classifiers constrained memory footprint on Cortex-M4 targets [5]. Execution jitter and flash footprint remain [TO BE FILLED: firmware metrics].",
+  "injected_draft": {
+    "abstract": "Develops deterministic vibration screening in C and CMSIS-DSP using 48 KB memory and 3.5 ms cycle time. Benchmarks remain [TO BE FILLED: power budget].",
+    "index_terms": ["embedded systems", "vibration", "firmware"],
+    "sections": [
+      {"section_name": "I. Introduction", "content": "Factory induction motors require bounded on-device fault alerts [5].", "is_placeholder": false},
+      {"section_name": "II. Related Work", "content": "Existing TinyML vibration designs targeted Cortex-M4 memory constraints [5]. Prior boards paired STM32F4 with FreeRTOS schedulers.", "is_placeholder": false},
+      {"section_name": "III. Methodology", "content": "Shown in Fig. 1, C and CMSIS-DSP process 10 kHz accelerometer bursts stored in 48 KB buffers.", "is_placeholder": false},
+      {"section_name": "IV. Implementation", "content": "Compiled in C, CMSIS-DSP, Zephyr, and ARM7 toolchains.", "is_placeholder": false},
+      {"section_name": "V. Results and Discussion", "content": "Runtime latency measures 3.5 ms with 97.1% fault recall.", "is_placeholder": true},
+      {"section_name": "VI. Conclusion", "content": "Summarizes the C and CMSIS-DSP architecture awaiting [TO BE FILLED: motor bench tests].", "is_placeholder": false}
+    ]
+  },
+  "injected_specifics": ["48 KB", "3.5 ms", "STM32F4", "FreeRTOS", "10 kHz", "Zephyr", "ARM7", "97.1%"]
+}
