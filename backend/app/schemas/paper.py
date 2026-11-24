@@ -5,7 +5,7 @@ Pydantic schemas for input/output of the paper generation pipeline.
 from __future__ import annotations
 
 from typing import Optional, List
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # ── Input ──────────────────────────────────────────────────────────────────────
@@ -57,6 +57,41 @@ class ResearchPaperInput(BaseModel):
         default=None,
         description="Department and institution, e.g. 'Dept. of CS, XYZ University'",
     )
+    hardware_components: Optional[str] = Field(
+        default=None,
+        description="Hardware, boards, sensors, or compute components used",
+    )
+    key_parameters: Optional[str] = Field(
+        default=None,
+        description="Key parameters, hyperparameters, or system settings",
+    )
+    num_experiments: Optional[str] = Field(
+        default=None,
+        description="Number of experiments, runs, folds, or trials",
+    )
+    evaluation_metrics: Optional[str] = Field(
+        default=None,
+        description="Evaluation metrics tracked (e.g. accuracy, F1-score, RMSE)",
+    )
+    tool_versions: Optional[str] = Field(
+        default=None,
+        description="Tools or software versions (e.g. Python 3.10, PyTorch 2.2)",
+    )
+    limitations: Optional[str] = Field(
+        default=None,
+        description="Known constraints or study limitations",
+    )
+    future_work: Optional[str] = Field(
+        default=None,
+        description="Planned extensions or future work directions",
+    )
+
+    @field_validator("num_experiments", mode="before")
+    @classmethod
+    def _coerce_num_experiments(cls, v):
+        if v is None:
+            return None
+        return str(v)
 
 
 # ── Intermediate: Planner ──────────────────────────────────────────────────────

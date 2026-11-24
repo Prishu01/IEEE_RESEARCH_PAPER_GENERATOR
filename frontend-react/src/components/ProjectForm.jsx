@@ -13,6 +13,13 @@ const INITIAL_FORM = {
   target_venue: '',
   author_names: '',
   affiliation: '',
+  hardware_components: '',
+  key_parameters: '',
+  num_experiments: '',
+  evaluation_metrics: '',
+  tool_versions: '',
+  limitations: '',
+  future_work: '',
 };
 
 const REQUIRED = ['title', 'problem_statement', 'description', 'technologies', 'methodology'];
@@ -108,6 +115,69 @@ const FIELD_DEFS = [
     placeholder: 'e.g. IEEE ICASSP 2027, IEEE Access',
     span: 2,
   },
+  {
+    key: 'hardware_components',
+    label: 'Hardware / Components Used',
+    type: 'input',
+    required: false,
+    placeholder: 'e.g. Arduino Uno, ESP32-S3, NVIDIA RTX 3060, DHT22 sensor',
+    hint: 'Specific boards, sensors, or compute hardware',
+    span: 1,
+  },
+  {
+    key: 'tool_versions',
+    label: 'Tools / Software Versions',
+    type: 'input',
+    required: false,
+    placeholder: 'e.g. Python 3.10, PyTorch 2.2, FastAPI 0.115',
+    hint: 'Exact library or runtime versions used',
+    span: 1,
+  },
+  {
+    key: 'key_parameters',
+    label: 'Key Parameters / Settings',
+    type: 'input',
+    required: false,
+    placeholder: 'e.g. chunk size 500 chars, overlap 50, top-k=5, 360 Hz sampling',
+    hint: 'Hyperparameters, chunk sizes, sampling rates, thresholds',
+    span: 1,
+  },
+  {
+    key: 'num_experiments',
+    label: 'Number of Experiments or Runs',
+    type: 'input',
+    required: false,
+    placeholder: 'e.g. 5-fold cross-validation, 10 runs, 50 trials',
+    hint: 'Experimental runs, folds, or sample counts',
+    span: 1,
+  },
+  {
+    key: 'evaluation_metrics',
+    label: 'Evaluation Metrics',
+    type: 'input',
+    required: false,
+    placeholder: 'e.g. Accuracy, F1-score, Precision, Recall, Latency (ms)',
+    hint: 'Metrics measured or planned for evaluation',
+    span: 2,
+  },
+  {
+    key: 'limitations',
+    label: 'Limitations',
+    type: 'textarea',
+    required: false,
+    rows: 2,
+    placeholder: 'Known scope boundaries, hardware constraints, or dataset limits…',
+    span: 1,
+  },
+  {
+    key: 'future_work',
+    label: 'Future Work',
+    type: 'textarea',
+    required: false,
+    rows: 2,
+    placeholder: 'Planned extensions, ablations, or deployment goals…',
+    span: 1,
+  },
 ];
 
 export default function ProjectForm({ onSubmitSuccess, onGenerateStart, disabled }) {
@@ -200,6 +270,10 @@ export default function ProjectForm({ onSubmitSuccess, onGenerateStart, disabled
           <div>{successMsg}</div>
         </div>
       )}
+
+      <div className="form-hint" style={{ marginBottom: 14, color: 'var(--text-secondary)' }}>
+        The more real details you give, the fewer placeholders you get.
+      </div>
 
       <div className="form-grid">
         {FIELD_DEFS.map(def => {

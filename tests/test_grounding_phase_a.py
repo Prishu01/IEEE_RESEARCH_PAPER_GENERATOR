@@ -146,6 +146,16 @@ def test_phase_a_4_adjacent_placeholders_merge_with_fitting_labels():
     merged = merge_adjacent_placeholders("Built on an [TO BE FILLED: frequency value] [TO BE FILLED: hardware specification] board.")
     assert merged == "Built on a [TO BE FILLED: frequency value and hardware specification] board."
 
+    # Singular label kept after 'a'/'an' + redundant noun deduped after placeholder
+    assert (
+        merge_adjacent_placeholders("Uses an [TO BE FILLED: hardware specification] [TO BE FILLED: hardware specification] board.")
+        == "Uses a [TO BE FILLED: hardware specification] board."
+    )
+    assert (
+        merge_adjacent_placeholders("Achieved [TO BE FILLED: accuracy value] accuracy at [TO BE FILLED: latency value] latency.")
+        == "Achieved [TO BE FILLED: accuracy value] at [TO BE FILLED: latency value]."
+    )
+
     inp = _base_input(technologies=["Python"])
     lit = LiteratureOutput(
         papers=[PaperReference(ref_number=1, title="Sensor Telemetry", authors=["K. Tan"], year=2023, source_api="openalex")],
@@ -162,9 +172,28 @@ def test_phase_a_4_adjacent_placeholders_merge_with_fitting_labels():
     assert not re.search(r"\](?:\s*,?\s*(?:and|or)?\s*)\[TO BE FILLED:", impl_out), (
         f"Adjacent placeholders survived: {impl_out}"
     )
-    assert "[TO BE FILLED: hardware specification]" in impl_out
-    assert "[TO BE FILLED: tool name" in impl_out
-    assert "metric value]" in impl_out or "accuracy value]" in impl_out
+    assert "a [TO BE FILLED: hardware specification] board" in impl_out
+    assert "[TO BE FILLED: tool names]" in impl_out
+    assert "accuracy value]" in impl_out
+    assert "accuracy value] accuracy" not in impl_out
+
+
+def test_phase_a_6_version_stripping_listed_vs_unlisted_tool():
+    """Listed tool preserves name while stripping invented version; unlisted 'Tool X.Y' is replaced in full."""
+    inp = _base_input(technologies=["Python"])
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="Telemetry", authors=["A. Lee"], year=2023, source_api="arxiv")],
+        query_used=["telemetry"],
+    )
+    impl = "Implemented with Python 3.10 and TensorFlow 2.12 on local compute."
+    draft = _wrap_draft("Prior work ran pipelines [1].", impl_text=impl)
+
+    grounded = WriterAgent()._enforce_grounding(draft, inp, literature=lit)
+    impl_out = grounded.sections[3].content
+    assert impl_out == "Implemented with Python and [TO BE FILLED: tool name] on local compute."
+    assert "TensorFlow" not in impl_out
+    assert "3.10" not in impl_out
+    assert "2.12" not in impl_out
 
 
 def test_phase_a_5_fact_sheet_coverage_warns_only_when_missing():

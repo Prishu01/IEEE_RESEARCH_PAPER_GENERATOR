@@ -231,7 +231,7 @@ def build_user_allowlist(input_data: ResearchPaperInput) -> Tuple[str, str]:
         input_data.methodology or "",
         input_data.results or "",
         input_data.target_venue or "",
-    ]
+    ] + _extra_fact_fields(input_data)
     joined = " ".join(input_parts)
     norm = norm_for_grounding(joined)
     return norm, norm.replace(" ", "")
@@ -438,6 +438,13 @@ class FactSheet(BaseModel):
     results: Optional[str] = None
     has_results: bool = False
     target_venue: Optional[str] = None
+    hardware_components: Optional[str] = None
+    key_parameters: Optional[str] = None
+    num_experiments: Optional[str] = None
+    evaluation_metrics: Optional[str] = None
+    tool_versions: Optional[str] = None
+    limitations: Optional[str] = None
+    future_work: Optional[str] = None
 
 
 class SpecificItem(NamedTuple):
@@ -464,6 +471,21 @@ def extract_fact_sheet(input_data: ResearchPaperInput) -> FactSheet:
     results_clean = input_data.results.strip() if input_data.results else None
     dataset_clean = input_data.dataset.strip() if input_data.dataset else None
 
+    def _opt(name: str) -> Optional[str]:
+        val = getattr(input_data, name, None)
+        if val is None:
+            return None
+        s = str(val).strip()
+        return s or None
+
+    hw = _opt("hardware_components")
+    params = _opt("key_parameters")
+    n_exp = _opt("num_experiments")
+    eval_m = _opt("evaluation_metrics")
+    t_ver = _opt("tool_versions")
+    lims = _opt("limitations")
+    fut = _opt("future_work")
+
     combined_user_text = " . ".join(
         p for p in [
             input_data.title,
@@ -473,6 +495,13 @@ def extract_fact_sheet(input_data: ResearchPaperInput) -> FactSheet:
             results_clean or "",
             input_data.problem_statement,
             input_data.description,
+            hw or "",
+            params or "",
+            n_exp or "",
+            eval_m or "",
+            t_ver or "",
+            lims or "",
+            fut or "",
         ]
         if p
     )
@@ -496,6 +525,13 @@ def extract_fact_sheet(input_data: ResearchPaperInput) -> FactSheet:
         results=results_clean,
         has_results=bool(results_clean),
         target_venue=input_data.target_venue.strip() if input_data.target_venue else None,
+        hardware_components=hw,
+        key_parameters=params,
+        num_experiments=n_exp,
+        evaluation_metrics=eval_m,
+        tool_versions=t_ver,
+        limitations=lims,
+        future_work=fut,
     )
 
 
@@ -509,6 +545,23 @@ def format_fact_sheet_for_prompt(fs: FactSheet) -> str:
         if fs.has_results and fs.results
         else "NOT PROVIDED (blank) — use [TO BE FILLED: ...] placeholders in Abstract and Results and Discussion; NO outcome or comparative claims"
     )
+    extras: List[str] = []
+    if fs.hardware_components:
+        extras.append(f"Hardware / Components: {fs.hardware_components}")
+    if fs.key_parameters:
+        extras.append(f"Key Parameters / Settings: {fs.key_parameters}")
+    if fs.num_experiments:
+        extras.append(f"Experiments / Runs: {fs.num_experiments}")
+    if fs.evaluation_metrics:
+        extras.append(f"Evaluation Metrics: {fs.evaluation_metrics}")
+    if fs.tool_versions:
+        extras.append(f"Tools / Software Versions: {fs.tool_versions}")
+    if fs.limitations:
+        extras.append(f"Limitations: {fs.limitations}")
+    if fs.future_work:
+        extras.append(f"Future Work: {fs.future_work}")
+    extras_block = ("\n" + "\n".join(extras)) if extras else ""
+
     return (
         "=== APPROVED FACT SHEET (WRITE ONLY FROM THESE FACTS + VERIFIED CITATIONS) ===\n"
         f"Title: {fs.title}\n"
@@ -518,7 +571,7 @@ def format_fact_sheet_for_prompt(fs: FactSheet) -> str:
         f"Dataset: {fs.dataset or 'Not provided'}\n"
         f"Methodology Facts:\n{method_lines}\n"
         f"Approved Specific Numbers / Entities: {specifics_line}\n"
-        f"Results Status: {results_line}\n"
+        f"Results Status: {results_line}{extras_block}\n"
         f"Target Venue: {fs.target_venue or 'Not specified'}"
     )
 
@@ -1111,15 +1164,25 @@ _PLACEHOLDER_RUN_RE = re.compile(
 )
 
 
+_REDUNDANT_FOLLOWING_NOUNS: Set[str] = {
+    "accuracy", "latency", "frequency", "power", "voltage", "current", "pressure",
+    "speed", "duration", "precision", "recall", "throughput", "bandwidth",
+    "bitrate", "size", "epochs", "ratio", "delay", "rate", "score", "scores",
+    "metric", "metrics",
+}
+
+
 def merge_adjacent_placeholders(text: str) -> str:
     """
     Merge runs of adjacent placeholders into one readable placeholder:
-      "[TO BE FILLED: frequency value] [TO BE FILLED: tool name] module"
-        -> "[TO BE FILLED: frequency value and tool name] module"
-      "[TO BE FILLED: tool name], [TO BE FILLED: tool name]" -> "[TO BE FILLED: tool names]"
-    Also fixes "an [TO BE FILLED ..." -> "a [TO BE FILLED ...".
+      - Keep singular labels when preceded by a singular article ('a', 'an', 'one', 'each').
+      - Deduplicate trailing metric nouns already named inside the placeholder label
+        (e.g., '[TO BE FILLED: accuracy value] accuracy' -> '[TO BE FILLED: accuracy value]').
+      - Fix 'an [TO BE FILLED ...' -> 'a [TO BE FILLED ...'.
     """
     def _merge(m: re.Match) -> str:
+        prefix = text[max(0, m.start() - 12):m.start()]
+        singular_ctx = bool(re.search(r"\b(?:a|an|this|one|each|every)\s+$", prefix, re.IGNORECASE))
         labels = [lab.strip() for lab in re.findall(r"\[TO BE FILLED: ([^\]]+)\]", m.group(0))]
         uniq: List[str] = []
         for lab in labels:
@@ -1127,7 +1190,7 @@ def merge_adjacent_placeholders(text: str) -> str:
                 uniq.append(lab)
         if len(uniq) == 1:
             lab = uniq[0]
-            if len(labels) > 1 and not lab.endswith("s"):
+            if len(labels) > 1 and not singular_ctx and not lab.endswith("s"):
                 lab += "s"
             return f"[TO BE FILLED: {lab}]"
         if len(uniq) == 2:
@@ -1135,6 +1198,15 @@ def merge_adjacent_placeholders(text: str) -> str:
         return "[TO BE FILLED: " + ", ".join(uniq[:-1]) + ", and " + uniq[-1] + "]"
 
     out = _PLACEHOLDER_RUN_RE.sub(_merge, text)
+
+    def _dedup_noun(m: re.Match) -> str:
+        ph, label, next_word = m.group(1), m.group(2).lower(), m.group(3)
+        nw = next_word.lower()
+        if nw in _REDUNDANT_FOLLOWING_NOUNS and re.search(rf"\b{re.escape(nw)}\b", label):
+            return ph
+        return m.group(0)
+
+    out = re.sub(r"(\[TO BE FILLED: ([^\]]+)\])\s+([A-Za-z][A-Za-z-]*)", _dedup_noun, out)
     out = re.sub(r"\b([Aa])n(\s+\[TO BE FILLED)", r"\1\2", out)
     return out
 
