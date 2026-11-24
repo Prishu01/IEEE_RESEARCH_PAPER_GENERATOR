@@ -71,6 +71,20 @@ def _norm_for_grounding(text: str) -> str:
     return re.sub(r"\s+", " ", text.translate(_GROUNDING_CHAR_TRANS)).strip().lower()
 
 
+_MANDATORY_SECTION_KEYS = (
+    "introduction",
+    "related work",
+    "methodology",
+    "results",
+    "conclusion",
+)
+_META_SECTION_NAMES = {"title", "abstract", "index terms", "references"}
+
+
+def _norm_section_key(name: str) -> str:
+    return re.sub(r"^(?:[IVXLCDM]+\.\s*)+", "", name.strip(), flags=re.IGNORECASE).lower().strip()
+
+
 class WriterAgent(BaseAgent):
     name = "WriterAgent"
 
@@ -91,11 +105,41 @@ class WriterAgent(BaseAgent):
                 system_prompt=_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
                 temperature=0.4,
-                max_tokens=6000,  # enough for complete JSON without truncation
+                max_tokens=8192,  # extra headroom prevents mid-JSON truncation (falls back to 4096 if rejected)
             )
 
         data = self._parse_json(raw)
-        sections = [DraftSection(**s) for s in data.get("sections", [])]
+        sections = [DraftSection(**s) for s in data.get("sections", []) if s.get("section_name")]
+
+        # ── Recover any planned/required sections dropped by truncation ───────
+        missing_planned = self._find_missing_planned_sections(sections, plan)
+        if missing_planned:
+            self.log(
+                f"Detected {len(missing_planned)} missing section(s) after initial draft "
+                f"({', '.join(s.section_name for s in missing_planned)}); running follow-up pass…"
+            )
+            followup_prompt = self._build_followup_prompt(
+                input_data, missing_planned, literature, sections
+            )
+            with self._timed("LLM follow-up drafting"):
+                followup_raw = await chat_complete(
+                    system_prompt=_SYSTEM_PROMPT,
+                    user_prompt=followup_prompt,
+                    temperature=0.3,
+                    max_tokens=4096,
+                )
+            recovered = self._parse_followup_sections(followup_raw)
+            merged_count = self._merge_recovered_sections(sections, recovered)
+            self.log(f"Recovered {merged_count} missing section(s) via follow-up pass.")
+
+        # ── Fail loudly if mandatory IEEE sections are still missing/empty ────
+        still_missing = self._find_missing_mandatory_sections(sections)
+        if still_missing:
+            raise RuntimeError(
+                f"Paper generation incomplete: missing required IEEE section(s): "
+                f"{', '.join(still_missing)}. Please retry generation."
+            )
+
         output = WriterOutput(
             sections=sections,
             abstract=data.get("abstract", ""),
@@ -252,6 +296,106 @@ Draft all sections now. Return only the JSON object."""
             self.logger.debug("JSON repair exception: %s", e)
 
         return None
+
+    # ── Missing section detection & follow-up recovery ────────────────────────
+
+    def _find_missing_planned_sections(
+        self, sections: List[DraftSection], plan: PlannerOutput
+    ) -> List[Any]:
+        present_keys = {
+            _norm_section_key(s.section_name)
+            for s in sections
+            if s.content and s.content.strip()
+        }
+        missing = []
+        for s in plan.sections:
+            key = _norm_section_key(s.section_name)
+            if key in _META_SECTION_NAMES:
+                continue
+            if not any(key in p or p in key for p in present_keys):
+                missing.append(s)
+        # Guarantee any mandatory IEEE section missing from the plan is also included
+        planned_keys = {_norm_section_key(s.section_name) for s in plan.sections}
+        from app.schemas.paper import IEEESectionPlan
+        for req in _MANDATORY_SECTION_KEYS:
+            if not any(req in p or p in req for p in present_keys) and not any(req in k for k in planned_keys):
+                missing.append(IEEESectionPlan(section_name=req.title(), guidance=f"Draft {req} section.", placeholder=False))
+        return missing
+
+    def _find_missing_mandatory_sections(self, sections: List[DraftSection]) -> List[str]:
+        present_keys = {
+            _norm_section_key(s.section_name)
+            for s in sections
+            if s.content and s.content.strip()
+        }
+        return [
+            req for req in _MANDATORY_SECTION_KEYS
+            if not any(req in p for p in present_keys)
+        ]
+
+    def _build_followup_prompt(
+        self,
+        d: ResearchPaperInput,
+        missing_sections: List[Any],
+        lit: LiteratureOutput,
+        existing: List[DraftSection],
+    ) -> str:
+        techs = ", ".join(d.technologies)
+        pool_lines = [
+            f"  [{p.ref_number}] {(p.authors[0] if p.authors else 'Unknown')}, \"{p.title[:80]}\", {p.year or 'n.d.'}."
+            for p in lit.papers
+        ]
+        pool_text = "\n".join(pool_lines) if pool_lines else "  (No papers retrieved)"
+        miss_text = "\n".join(f"  - {s.section_name}" for s in missing_sections)
+        done_names = ", ".join(s.section_name for s in existing) or "None"
+        results_line = (
+            f"Results: {d.results.strip()}"
+            if d.results and d.results.strip()
+            else "Results: NOT PROVIDED (use [TO BE FILLED: ...] placeholders; NO invented numbers or comparative claims)."
+        )
+        return f"""The previous draft completed only: {done_names}.
+Now draft ONLY these remaining IEEE sections concisely so the JSON completes cleanly:
+{miss_text}
+
+=== PROJECT INFO ===
+Title: {d.title}
+Technologies: {techs}
+Dataset: {d.dataset or "Not provided"}
+Methodology: {d.methodology[:350]}
+{results_line}
+
+=== CITATION POOL ===
+{pool_text}
+
+Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<text>", "is_placeholder": false}}]}}."""
+
+    def _parse_followup_sections(self, raw: str) -> List[DraftSection]:
+        parsed = self._parse_json(raw)
+        recovered: List[DraftSection] = []
+        for item in parsed.get("sections", []):
+            name = item.get("section_name", "").strip()
+            content = item.get("content", "").strip()
+            if name and content and name != "Generation Error":
+                recovered.append(DraftSection(**item))
+        return recovered
+
+    def _merge_recovered_sections(
+        self, existing: List[DraftSection], recovered: List[DraftSection]
+    ) -> int:
+        present_keys = {
+            _norm_section_key(s.section_name)
+            for s in existing
+            if s.content and s.content.strip()
+        }
+        added = 0
+        for sec in recovered:
+            key = _norm_section_key(sec.section_name)
+            if key in present_keys or key in _META_SECTION_NAMES:
+                continue
+            existing.append(sec)
+            present_keys.add(key)
+            added += 1
+        return added
 
     # ── Citation sanitization ─────────────────────────────────────────────────
 

@@ -89,6 +89,31 @@ async def _with_retry(fn, *args, retries: int = 3, base_delay: float = 5.0):
 # Fastest available model confirmed from ListModels API
 _GEMINI_DEFAULT = "gemini-2.5-flash-lite"
 
+# Known completion token caps for legacy models that reject 8192
+_MODEL_MAX_TOKENS_CAP = {
+    "gpt-4": 4096,
+    "gpt-3.5-turbo": 4096,
+}
+
+
+def _cap_max_tokens(model: str, requested: int) -> int:
+    for prefix, cap in _MODEL_MAX_TOKENS_CAP.items():
+        if model.startswith(prefix) and not model.startswith("gpt-4o"):
+            return min(requested, cap)
+    return requested
+
+
+def _is_max_tokens_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        status = getattr(resp, "status_code", None)
+        body = (getattr(resp, "text", "") or "").lower()
+        if status == 400 and any(k in body or k in msg for k in ("max_tokens", "max_completion_tokens", "max_output_tokens", "token")):
+            return True
+    return any(k in msg for k in ("max_tokens", "max_completion_tokens", "max_output_tokens"))
+
+
 async def _gemini_complete(
     system_prompt: str,
     user_prompt: str,
@@ -104,20 +129,30 @@ async def _gemini_complete(
     # Use configured model if it looks like a gemini name, otherwise use default
     configured = settings.llm_model or ""
     used_model = model or (configured if configured.startswith("gemini") else _GEMINI_DEFAULT)
+    effective_tokens = _cap_max_tokens(used_model, max_tokens)
 
-    logger.debug("Gemini call: model=%s, prompt_len=%d", used_model, len(user_prompt))
+    logger.debug("Gemini call: model=%s, max_tokens=%d, prompt_len=%d", used_model, effective_tokens, len(user_prompt))
 
-    config = types.GenerateContentConfig(
-        system_instruction=system_prompt,
-        temperature=temperature,
-        max_output_tokens=max_tokens,
-    )
+    async def _call(tokens: int):
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            temperature=temperature,
+            max_output_tokens=tokens,
+        )
+        return await client.aio.models.generate_content(
+            model=used_model,
+            contents=user_prompt,
+            config=config,
+        )
 
-    response = await client.aio.models.generate_content(
-        model=used_model,
-        contents=user_prompt,
-        config=config,
-    )
+    try:
+        response = await _call(effective_tokens)
+    except Exception as exc:
+        if effective_tokens > 4096 and _is_max_tokens_error(exc):
+            logger.warning("Gemini rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc)
+            response = await _call(4096)
+        else:
+            raise
 
     # Safely extract text
     try:
@@ -150,29 +185,39 @@ async def _groq_complete(
     used_model = model or (
         configured if not configured.startswith("gpt") else _GROQ_DEFAULT
     )
-    logger.debug("Groq call: model=%s, prompt_len=%d", used_model, len(user_prompt))
+    effective_tokens = _cap_max_tokens(used_model, max_tokens)
+    logger.debug("Groq call: model=%s, max_tokens=%d, prompt_len=%d", used_model, effective_tokens, len(user_prompt))
 
-    payload = {
-        "model": used_model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-    }
+    async def _post(tokens: int) -> dict:
+        payload = {
+            "model": used_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+            "max_tokens": tokens,
+        }
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {settings.groq_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.groq_api_key}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+    try:
+        data = await _post(effective_tokens)
+    except httpx.HTTPStatusError as exc:
+        if effective_tokens > 4096 and _is_max_tokens_error(exc):
+            logger.warning("Groq rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc)
+            data = await _post(4096)
+        else:
+            raise
 
     content = data["choices"][0]["message"]["content"] or ""
     logger.debug("Groq response: ~%d chars", len(content))
@@ -192,29 +237,39 @@ async def _openai_complete(
     import httpx
 
     used_model = model or settings.llm_model or "gpt-4o-mini"
-    logger.debug("OpenAI call: model=%s, prompt_len=%d", used_model, len(user_prompt))
+    effective_tokens = _cap_max_tokens(used_model, max_tokens)
+    logger.debug("OpenAI call: model=%s, max_tokens=%d, prompt_len=%d", used_model, effective_tokens, len(user_prompt))
 
-    payload = {
-        "model": used_model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-    }
+    async def _post(tokens: int) -> dict:
+        payload = {
+            "model": used_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+            "max_tokens": tokens,
+        }
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            resp = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {settings.openai_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        resp = await client.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.openai_api_key}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+    try:
+        data = await _post(effective_tokens)
+    except httpx.HTTPStatusError as exc:
+        if effective_tokens > 4096 and _is_max_tokens_error(exc):
+            logger.warning("OpenAI rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc)
+            data = await _post(4096)
+        else:
+            raise
 
     content = data["choices"][0]["message"]["content"] or ""
     logger.debug("OpenAI response: ~%d chars", len(content))

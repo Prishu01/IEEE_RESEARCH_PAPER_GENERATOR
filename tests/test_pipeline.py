@@ -835,3 +835,136 @@ def test_reviewer_flags_invented_metrics_and_outperform():
     error_msgs = " ".join(w.message for w in review.warnings if w.severity == "error")
     for expected in ("94.3%", "3.2 MB", "90 ms", "25 epochs", "1e-4", "outperforming"):
         assert expected in error_msgs, f"Expected error for '{expected}' in: {error_msgs}"
+
+
+# ── Commit 3: Missing sections recovery, max_tokens fallback & fail-loudly ────
+
+def test_writer_recovers_missing_sections_via_followup(caplog):
+    """When first LLM response truncates after Methodology, Writer runs a follow-up pass and recovers Results/Conclusion."""
+    import logging
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan
+
+    inp = ResearchPaperInput(
+        title="Plant Disease Detection",
+        problem_statement="Crop diseases hurt agricultural yield globally.",
+        description="MobileNetV3 edge plant disease classification pipeline.",
+        technologies=["Python", "TensorFlow", "MobileNetV3"],
+        methodology="Images resized to 224x224 train MobileNetV3.",
+        results=None,
+    )
+    plan = PlannerOutput(
+        sections=[
+            IEEESectionPlan(section_name="I. Introduction", guidance="Intro"),
+            IEEESectionPlan(section_name="II. Related Work", guidance="Related"),
+            IEEESectionPlan(section_name="III. Methodology", guidance="Methods"),
+            IEEESectionPlan(section_name="V. Results and Discussion", guidance="Results", placeholder=True),
+            IEEESectionPlan(section_name="VI. Conclusion", guidance="Conclusion"),
+        ],
+        search_queries=["plant"],
+        index_terms=["CNN"],
+        missing_info_flags=[],
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="LeafNet", authors=["A"], year=2024, source_api="arxiv")],
+        query_used=["plant"],
+    )
+
+    truncated_first = (
+        '{"abstract": "We propose MobileNetV3 [TO BE FILLED: results].", "index_terms": ["CNN"], "sections": ['
+        '{"section_name": "I. Introduction", "content": "Intro text [1].", "is_placeholder": false},'
+        '{"section_name": "II. Related Work", "content": "Related text [1].", "is_placeholder": false},'
+        '{"section_name": "III. Methodology", "content": "Method shown in Fig. 1.", "is_placeholder": false},'
+        '{"section_name": "V. Results and Discussion", "content": "Truncated mid sentence'
+    )
+    followup_second = json.dumps({
+        "sections": [
+            {"section_name": "V. Results and Discussion", "content": "Metrics are [TO BE FILLED: accuracy].", "is_placeholder": True},
+            {"section_name": "VI. Conclusion", "content": "Paper concluded cleanly.", "is_placeholder": False},
+        ]
+    })
+
+    with caplog.at_level(logging.INFO), \
+         patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock) as m_chat:
+        m_chat.side_effect = [truncated_first, followup_second]
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    sec_names = " | ".join(s.section_name.lower() for s in out.sections)
+    assert "results" in sec_names
+    assert "conclusion" in sec_names
+    assert m_chat.call_count == 2
+    assert "Recovered 2 missing section(s) via follow-up pass." in caplog.text
+
+
+def test_writer_fails_loudly_when_required_sections_still_missing():
+    """If mandatory sections stay missing after follow-up, Writer raises RuntimeError and pipeline emits stage=error."""
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan
+
+    inp = ResearchPaperInput(
+        title="Plant Disease Detection",
+        problem_statement="Crop diseases hurt agricultural yield globally.",
+        description="MobileNetV3 edge plant disease classification pipeline.",
+        technologies=["Python", "TensorFlow", "MobileNetV3"],
+        methodology="Images resized to 224x224 train MobileNetV3.",
+        results=None,
+    )
+    mock_plan = PlannerOutput(
+        sections=[IEEESectionPlan(section_name="I. Introduction", guidance="Intro")],
+        search_queries=["plant"],
+        index_terms=["CNN"],
+        missing_info_flags=[],
+    )
+    mock_lit = LiteratureOutput(papers=[], query_used=["plant"])
+    incomplete_json = json.dumps({
+        "abstract": "Abstract.",
+        "index_terms": ["CNN"],
+        "sections": [
+            {"section_name": "I. Introduction", "content": "Only intro.", "is_placeholder": False},
+        ],
+    })
+
+    async def _run():
+        return [ev async for ev in run_pipeline(inp)]
+
+    with patch("app.orchestrator.pipeline.PlannerAgent.run", new_callable=AsyncMock, return_value=mock_plan), \
+         patch("app.orchestrator.pipeline.LiteratureAgent.run", new_callable=AsyncMock, return_value=mock_lit), \
+         patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock, return_value=incomplete_json):
+        events = asyncio.run(_run())
+
+    err = next((e for e in events if e["stage"] == "error"), None)
+    assert err is not None
+    assert "missing required IEEE section(s)" in err["data"]["message"]
+
+
+def test_llm_client_max_tokens_fallback():
+    """When provider returns HTTP 400 rejecting max_tokens=8192, _groq_complete retries with 4096."""
+    import httpx
+    from app.agents import llm_client
+
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp_400 = httpx.Response(400, json={"error": {"message": "max_tokens must be <= 4096"}}, request=req)
+    resp_200 = httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}, request=req)
+
+    seen_tokens = []
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            seen_tokens.append(json["max_tokens"])
+            if json["max_tokens"] > 4096:
+                return resp_400
+            return resp_200
+
+    with patch.object(llm_client.settings, "groq_api_key", "gsk_test_fake_key"), \
+         patch("httpx.AsyncClient", FakeAsyncClient):
+        result = asyncio.run(llm_client._groq_complete("sys", "user", None, 0.3, 8192))
+
+    assert result == "ok"
+    assert seen_tokens == [8192, 4096]
