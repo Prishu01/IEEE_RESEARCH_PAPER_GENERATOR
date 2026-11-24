@@ -40,26 +40,19 @@ async def list_papers(limit: int = 20, skip: int = 0) -> list[dict]:
 
 
 async def get_paper(paper_id: str) -> Optional[dict]:
+    from app.services.paper_store import get_paper_record
     db = get_db()
-    if db is None:
-        return None
-    try:
-        doc = await db["papers"].find_one({"_id": paper_id})
-        if doc:
-            doc["paper_id"] = str(doc.pop("_id", ""))
-        return doc
-    except Exception as exc:
-        logger.warning("get_paper error: %s", exc)
-        return None
+    if db is not None:
+        try:
+            doc = await db["papers"].find_one({"_id": paper_id})
+            if doc:
+                doc["paper_id"] = str(doc.pop("_id", ""))
+                return doc
+        except Exception as exc:
+            logger.warning("get_paper error: %s", exc)
+    return await get_paper_record(paper_id)
 
 
 async def delete_paper(paper_id: str) -> bool:
-    db = get_db()
-    if db is None:
-        return False
-    try:
-        result = await db["papers"].delete_one({"_id": paper_id})
-        return result.deleted_count > 0
-    except Exception as exc:
-        logger.warning("delete_paper error: %s", exc)
-        return False
+    from app.services.paper_store import delete_paper_record_from_store
+    return await delete_paper_record_from_store(paper_id)

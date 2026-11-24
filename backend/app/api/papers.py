@@ -14,13 +14,27 @@ Endpoints:
 import json
 import os
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 
-from app.schemas.paper import ResearchPaperInput, GeneratedPaperResponse
+from app.agents.formatter_agent import FormatterAgent
+from app.agents.reviewer_agent import ReviewerAgent
+from app.agents.writer_agent import WriterAgent, align_citations_and_references
 from app.orchestrator.pipeline import run_pipeline
+from app.schemas.paper import (
+    DraftSection,
+    GeneratedPaperResponse,
+    LiteratureOutput,
+    PaperReference,
+    PaperUpdateRequest,
+    RegenerateSectionRequest,
+    ResearchPaperInput,
+    WriterOutput,
+)
 from app.services.history_service import list_papers, get_paper, delete_paper
+from app.services.paper_store import get_paper_record, save_paper_record
 
 router = APIRouter(prefix="/papers", tags=["Research Papers"])
 
@@ -119,6 +133,199 @@ def download_pdf(paper_id: str):
         media_type="application/pdf",
         filename=f"paper_{paper_id[:8]}.pdf",
     )
+
+
+# ── Edit & Regenerate (Single Source of Truth) ───────────────────────────────
+
+
+async def _rebuild_exports_and_review(
+    record: Dict[str, Any],
+    writer_out: WriterOutput,
+    literature: LiteratureOutput,
+) -> Dict[str, Any]:
+    """Re-export all document formats and re-run Reviewer without rewriting user text."""
+    paper_id = record["paper_id"]
+    paper_dict = record["paper"]
+    inp_raw = record.get("input_data")
+    input_data = ResearchPaperInput(**inp_raw) if isinstance(inp_raw, dict) else None
+
+    figures_raw = paper_dict.get("figures") or (
+        [paper_dict["figure"]] if paper_dict.get("figure") else []
+    )
+    primary_fig = figures_raw[0] if figures_raw else paper_dict.get("figure")
+
+    formatter = FormatterAgent()
+    file_paths = await formatter.run(
+        paper_id=paper_id,
+        title=paper_dict["title"],
+        writer_output=writer_out,
+        literature=literature,
+        author_names=inp_raw.get("author_names") if isinstance(inp_raw, dict) else None,
+        affiliation=inp_raw.get("affiliation") if isinstance(inp_raw, dict) else None,
+        figure=primary_fig,
+    )
+
+    edited_names = {s.section_name for s in writer_out.sections if s.user_edited}
+    reviewer = ReviewerAgent()
+    review = await reviewer.run(
+        writer_out,
+        literature,
+        figure=primary_fig,
+        input_data=input_data,
+        edited_sections=edited_names,
+        figures=figures_raw,
+    )
+
+    paper_dict["abstract"] = writer_out.abstract
+    paper_dict["index_terms"] = writer_out.index_terms
+    paper_dict["sections"] = [s.model_dump() for s in writer_out.sections]
+    paper_dict["references"] = [r.model_dump() for r in literature.papers]
+    paper_dict["reviewer_report"] = review.model_dump()
+    paper_dict["pdf_method"] = file_paths.get("pdf_method", paper_dict.get("pdf_method", "reportlab"))
+    paper_dict["docx_url"] = f"/papers/download/{paper_id}/docx"
+    paper_dict["latex_url"] = f"/papers/download/{paper_id}/latex"
+    paper_dict["pdf_url"] = f"/papers/download/{paper_id}/pdf"
+    paper_dict["markdown_url"] = f"/papers/download/{paper_id}/markdown"
+
+    storage_mode = await save_paper_record(paper_id, record)
+    paper_dict["storage_mode"] = storage_mode
+    return paper_dict
+
+
+@router.put("/{paper_id}", response_model=GeneratedPaperResponse)
+async def update_paper_sections(paper_id: str, req: PaperUpdateRequest):
+    """
+    Save user edits as the single source of truth for every export.
+    NEVER runs grounding rewrites on user-typed text; renumbers citations, drops
+    uncited references, re-runs Reviewer (marking user edits as info notes), and
+    regenerates all export files.
+    """
+    record = await get_paper_record(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    paper_dict = record["paper"]
+    old_sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
+    edited_marker_set = {n.strip().lower() for n in (req.edited_sections or []) if n}
+
+    new_abstract = req.abstract if req.abstract is not None else paper_dict.get("abstract", "")
+    new_index_terms = req.index_terms if req.index_terms is not None else paper_dict.get("index_terms", [])
+
+    if req.sections is not None:
+        old_by_name = {s.section_name.lower(): s for s in old_sections}
+        new_sections: List[DraftSection] = []
+        for s in req.sections:
+            prev = old_by_name.get(s.section_name.lower())
+            content_changed = prev is None or prev.content != s.content
+            marked = s.user_edited or content_changed or (s.section_name.lower() in edited_marker_set)
+            is_ph = "[TO BE FILLED:" in s.content or "[Insert" in s.content
+            new_sections.append(
+                DraftSection(
+                    section_name=s.section_name,
+                    content=s.content,
+                    is_placeholder=is_ph if content_changed else s.is_placeholder,
+                    user_edited=marked,
+                )
+            )
+    else:
+        new_sections = old_sections
+
+    # Align citations using current active references (append unused pool refs cleanly after)
+    active_refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
+    all_refs = [PaperReference(**r) for r in (record.get("all_references") or paper_dict.get("references", []))]
+    active_keys = {(r.title.lower(), r.year) for r in active_refs}
+    max_num = max((r.ref_number for r in active_refs), default=0)
+    merged_pool = list(active_refs)
+    for r in all_refs:
+        if (r.title.lower(), r.year) not in active_keys:
+            max_num += 1
+            merged_pool.append(r.model_copy(update={"ref_number": max_num}))
+
+    writer_out = WriterOutput(abstract=new_abstract, index_terms=new_index_terms, sections=new_sections)
+    aligned_writer, aligned_lit = align_citations_and_references(
+        writer_out, LiteratureOutput(papers=merged_pool, query_used=[])
+    )
+    # Restore user_edited flags preserved identically by align_citations_and_references
+    for s_orig, s_aligned in zip(new_sections, aligned_writer.sections):
+        s_aligned.user_edited = s_orig.user_edited
+
+    updated_paper = await _rebuild_exports_and_review(record, aligned_writer, aligned_lit)
+    return GeneratedPaperResponse(**updated_paper)
+
+
+@router.post("/{paper_id}/regenerate-section", response_model=GeneratedPaperResponse)
+async def regenerate_paper_section(paper_id: str, req: RegenerateSectionRequest):
+    """
+    Re-run WriterAgent for one section only using the stored Fact Sheet and verified
+    citation pool, applying strict grounding to the newly generated text while keeping
+    all other user-edited sections untouched.
+    """
+    record = await get_paper_record(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if not record.get("input_data"):
+        raise HTTPException(status_code=400, detail="Original input facts unavailable for regeneration")
+
+    input_data = ResearchPaperInput(**record["input_data"])
+    paper_dict = record["paper"]
+    cur_sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
+    cur_abstract = paper_dict.get("abstract", "")
+
+    active_refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
+    all_refs = [PaperReference(**r) for r in (record.get("all_references") or paper_dict.get("references", []))]
+    active_keys = {(r.title.lower(), r.year) for r in active_refs}
+    max_num = max((r.ref_number for r in active_refs), default=0)
+    merged_pool = list(active_refs)
+    for r in all_refs:
+        if (r.title.lower(), r.year) not in active_keys:
+            max_num += 1
+            merged_pool.append(r.model_copy(update={"ref_number": max_num}))
+
+    writer = WriterAgent()
+    regen_abs, regen_sec = await writer.regenerate_section(
+        req.section_name,
+        input_data,
+        LiteratureOutput(papers=merged_pool, query_used=[]),
+        cur_sections,
+        current_abstract=cur_abstract,
+    )
+
+    if regen_abs is not None:
+        cur_abstract = regen_abs
+        paper_dict["original_abstract"] = regen_abs
+        record["original_abstract"] = regen_abs
+    elif regen_sec is not None:
+        replaced = False
+        updated_secs: List[DraftSection] = []
+        orig_secs = [DraftSection(**s) for s in (record.get("original_sections") or paper_dict.get("sections", []))]
+        for idx, s in enumerate(cur_sections):
+            if s.section_name.lower() == req.section_name.lower():
+                updated_secs.append(regen_sec)
+                if idx < len(orig_secs):
+                    orig_secs[idx] = regen_sec.model_copy(deep=True)
+                replaced = True
+            else:
+                updated_secs.append(s)
+        if not replaced:
+            updated_secs.append(regen_sec)
+            orig_secs.append(regen_sec.model_copy(deep=True))
+        cur_sections = updated_secs
+        paper_dict["original_sections"] = [s.model_dump() for s in orig_secs]
+        record["original_sections"] = [s.model_dump() for s in orig_secs]
+
+    writer_out = WriterOutput(
+        abstract=cur_abstract,
+        index_terms=paper_dict.get("index_terms", []),
+        sections=cur_sections,
+    )
+    aligned_writer, aligned_lit = align_citations_and_references(
+        writer_out, LiteratureOutput(papers=merged_pool, query_used=[])
+    )
+    for s_orig, s_aligned in zip(cur_sections, aligned_writer.sections):
+        s_aligned.user_edited = s_orig.user_edited
+
+    updated_paper = await _rebuild_exports_and_review(record, aligned_writer, aligned_lit)
+    return GeneratedPaperResponse(**updated_paper)
 
 
 # ── Single paper & Delete ─────────────────────────────────────────────────────

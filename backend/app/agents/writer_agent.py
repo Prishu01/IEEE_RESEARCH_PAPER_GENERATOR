@@ -173,6 +173,86 @@ class WriterAgent(BaseAgent):
         self.log(f"Drafted {len(output.sections)} sections.")
         return output
 
+    async def regenerate_section(
+        self,
+        section_name: str,
+        input_data: ResearchPaperInput,
+        literature: LiteratureOutput,
+        existing_sections: List[DraftSection],
+        current_abstract: str = "",
+    ) -> Tuple[Optional[str], Optional[DraftSection]]:
+        """
+        Regenerate ONLY a single section (or Abstract) using the FactSheet and verified
+        citation pool, running strict grounding on the regenerated text without modifying
+        any other user-edited sections.
+        Returns (new_abstract, None) if section_name == 'Abstract', else (None, DraftSection).
+        """
+        fact_sheet_text = format_fact_sheet_for_prompt(extract_fact_sheet(input_data))
+        pool_text = self._format_pool_text(literature)
+        outline = ", ".join(s.section_name for s in existing_sections) or "Standard IEEE sections"
+        is_abstract = _norm_section_key(section_name) == "abstract"
+
+        if is_abstract:
+            prompt = (
+                f"{fact_sheet_text}\n\n"
+                f"=== TASK: REGENERATE ABSTRACT ONLY ===\n"
+                f"Current paper sections: {outline}\n"
+                f"=== CITATION POOL ===\n{pool_text}\n\n"
+                f'Return ONLY valid JSON: {{"abstract": "<120-150 word abstract>"}}'
+            )
+        else:
+            prompt = (
+                f"{fact_sheet_text}\n\n"
+                f"=== TASK: REGENERATE ONE SECTION ONLY ===\n"
+                f"Target section: {section_name}\n"
+                f"Other sections in paper: {outline}\n"
+                f"Abstract summary: {current_abstract[:250]}\n\n"
+                f"=== CITATION POOL ===\n{pool_text}\n"
+                f'(If target is Methodology, cite "Fig. 1" once.)\n\n'
+                f'Return ONLY valid JSON: {{"section_name": "{section_name}", "content": "<text>", "is_placeholder": false}}'
+            )
+
+        with self._timed(f"Regenerating {section_name}"):
+            raw = await chat_complete(
+                system_prompt=_SYSTEM_PROMPT,
+                user_prompt=prompt,
+                temperature=0.35,
+                max_tokens=2048,
+            )
+
+        data = self._parse_json(raw)
+        valid_nums = {p.ref_number for p in literature.papers}
+
+        if is_abstract:
+            new_abs = (data.get("abstract") or "").strip()
+            if not new_abs and data.get("sections"):
+                new_abs = str(data["sections"][0].get("content", "")).strip()
+            if not new_abs:
+                raise RuntimeError("Section regeneration returned an empty abstract.")
+            temp = WriterOutput(abstract=new_abs, index_terms=[], sections=[])
+            temp = self._sanitize_citations(temp, valid_nums)
+            temp = self._enforce_grounding(temp, input_data, literature=literature)
+            return temp.abstract, None
+
+        content = (data.get("content") or "").strip()
+        is_ph = bool(data.get("is_placeholder", False))
+        if not content and data.get("sections"):
+            sec0 = data["sections"][0]
+            content = str(sec0.get("content", "")).strip()
+            is_ph = bool(sec0.get("is_placeholder", is_ph))
+        if not content:
+            raise RuntimeError(f"Regenerating '{section_name}' returned empty content.")
+
+        temp_sec = DraftSection(section_name=section_name, content=content, is_placeholder=is_ph, user_edited=False)
+        temp = WriterOutput(abstract="", index_terms=[], sections=[temp_sec])
+        temp = self._sanitize_citations(temp, valid_nums)
+        temp = self._enforce_grounding(temp, input_data, literature=literature)
+        if "methodology" in section_name.lower():
+            temp = self._ensure_figure_citation(temp)
+        out_sec = temp.sections[0]
+        out_sec.user_edited = False
+        return None, out_sec
+
     # ── helpers ───────────────────────────────────────────────────────────────
 
     def _build_prompt(
@@ -848,6 +928,7 @@ def align_citations_and_references(
             section_name=sec.section_name,
             content=_rewrite_text(sec.content),
             is_placeholder=sec.is_placeholder,
+            user_edited=getattr(sec, "user_edited", False),
         )
         for sec in writer_output.sections
     ]

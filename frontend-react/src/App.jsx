@@ -7,6 +7,7 @@ import ProjectForm from './components/ProjectForm';
 import ProgressStepper from './components/ProgressStepper';
 import AgentWorkflow from './components/AgentWorkflow';
 import PaperPreview from './components/PaperPreview';
+import SectionEditor from './components/SectionEditor';
 import ExportActions from './components/ExportActions';
 import HistoryPage from './components/HistoryPage';
 import PlaceholderPage from './components/PlaceholderPage';
@@ -231,6 +232,28 @@ function GeneratePage() {
         </div>
         <AgentWorkflow stageStatuses={stageStatuses} />
       </div>
+
+      {/* ── Section Editor ───────────────────────────────────────────── */}
+      {paper && (
+        <div className="card card-sm">
+          <div className="card-title">
+            Section Editor
+            <span style={{
+              marginLeft: 'auto',
+              fontSize: '0.7rem',
+              color: 'var(--text-muted)',
+              fontWeight: 600,
+            }}>
+              User edits are single source of truth
+            </span>
+          </div>
+          <SectionEditor
+            paper={paper}
+            onDraftChange={setPaper}
+            onPaperSaved={setPaper}
+          />
+        </div>
+      )}
 
       {/* ── Paper Preview ────────────────────────────────────────────── */}
       <div className="card card-sm">

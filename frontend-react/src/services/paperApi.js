@@ -143,6 +143,48 @@ export async function deleteHistoryPaper(paperId) {
 }
 
 /**
+ * Save edited abstract/sections and refresh all export files.
+ * PUT /papers/{paper_id}
+ */
+export async function updatePaperSections(paperId, payload) {
+  const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `Save failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+/**
+ * Regenerate a single section via WriterAgent using the stored Fact Sheet.
+ * POST /papers/{paper_id}/regenerate-section
+ */
+export async function regeneratePaperSection(paperId, sectionName) {
+  const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}/regenerate-section`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ section_name: sectionName }),
+  });
+  if (!res.ok) {
+    let detail = `Regeneration failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+/**
  * Build the JSON payload from form state.
  * Converts technologies string to array, nullifies empty optional fields.
  */

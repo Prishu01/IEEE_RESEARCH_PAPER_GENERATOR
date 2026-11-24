@@ -29,7 +29,8 @@ from app.agents.diagram_agent import DiagramAgent
 from app.agents.formatter_agent import FormatterAgent
 from app.agents.reviewer_agent import ReviewerAgent
 from app.diagrams import render
-from app.core.database import get_db
+from app.schemas.paper import FigureItem
+from app.services.paper_store import save_paper_record
 
 logger = logging.getLogger(__name__)
 
@@ -101,25 +102,25 @@ async def run_pipeline(
 
         # ── 2. Literature ─────────────────────────────────────────────────────
         yield _event(STAGE_LITERATURE, "started")
-        literature = await _timed(
+        raw_literature = await _timed(
             lit_agent.run(plan.search_queries),
             STAGE_LITERATURE,
         )
         yield _event(STAGE_LITERATURE, "completed", {
-            "paper_count": len(literature.papers),
+            "paper_count": len(raw_literature.papers),
             "references": [
                 {"ref_number": p.ref_number, "title": p.title, "year": p.year, "source": p.source_api}
-                for p in literature.papers
+                for p in raw_literature.papers
             ],
         })
 
         # ── 3. Writer ─────────────────────────────────────────────────────────
         yield _event(STAGE_WRITING, "started")
         draft = await _timed(
-            writer.run(paper_input, plan, literature),
+            writer.run(paper_input, plan, raw_literature),
             STAGE_WRITING,
         )
-        draft, literature = align_citations_and_references(draft, literature)
+        draft, literature = align_citations_and_references(draft, raw_literature)
         yield _event(STAGE_WRITING, "completed", {
             "sections_drafted":    len(draft.sections),
             "abstract_word_count": len(draft.abstract.split()),
@@ -128,6 +129,7 @@ async def run_pipeline(
         # ── 3b. Diagram ────────────────────────────────────────────────────────
         yield _event(STAGE_DIAGRAM, "started")
         figure_info: Optional[Dict[str, Any]] = None
+        diag_spec: Optional[Dict[str, Any]] = None
         try:
             diag_spec = await _timed(
                 diagram_agent.run(paper_input),
@@ -147,6 +149,9 @@ async def run_pipeline(
                         "caption": diag_spec.get("caption", "System Architecture Overview"),
                         "image_path": str(data_fig_path),
                         "url": f"/figures/{fig_filename}",
+                        "section_name": "III. Methodology",
+                        "figure_number": 1,
+                        "is_diagram": True,
                     }
                     logger.info(
                         "Diagram generated and saved to data/figures/%s | caption: %s",
@@ -180,20 +185,28 @@ async def run_pipeline(
 
         # ── 5. Reviewer ───────────────────────────────────────────────────────
         yield _event(STAGE_REVIEWING, "started")
+        figures_list = [FigureItem(**figure_info)] if figure_info else []
         review = await _timed(
-            reviewer.run(draft, literature, figure=figure_info, input_data=paper_input),
+            reviewer.run(
+                draft,
+                literature,
+                figure=figure_info,
+                input_data=paper_input,
+                figures=[fg.model_dump() for fg in figures_list],
+            ),
             STAGE_REVIEWING,
         )
         yield _event(STAGE_REVIEWING, "completed", {
             "passed":        review.passed,
             "warning_count": len(review.warnings),
-            "warnings":      [{"severity": w.severity, "message": w.message} for w in review.warnings],
+            "warnings":      [{"severity": w.severity, "message": w.message, "section": w.section} for w in review.warnings],
         })
 
         # ── Build final response ──────────────────────────────────────────────
         docx_url  = f"/papers/download/{paper_id}/docx"
         latex_url = f"/papers/download/{paper_id}/latex"
         pdf_url   = f"/papers/download/{paper_id}/pdf"
+        markdown_url = f"/papers/download/{paper_id}/markdown"
 
         response = GeneratedPaperResponse(
             paper_id=paper_id,
@@ -206,12 +219,41 @@ async def run_pipeline(
             docx_url=docx_url,
             latex_url=latex_url,
             pdf_url=pdf_url,
-            figure=figure_info,
+            markdown_url=markdown_url,
+            figure=figures_list[0] if figures_list else None,
+            figures=figures_list,
+            diagram_spec=diag_spec,
+            pdf_method=file_paths.get("pdf_method", "reportlab"),
+            original_abstract=draft.abstract,
+            original_sections=[s.model_copy(deep=True) for s in draft.sections],
         )
 
-        await _save_to_db(paper_id, paper_input.title, response)
+        # Merge unused retrieved references at tail so regeneration keeps full pool
+        used_keys = {(r.title.lower(), r.year) for r in literature.papers}
+        extra_refs = [
+            p.model_copy(update={"ref_number": len(literature.papers) + idx + 1})
+            for idx, p in enumerate(
+                r for r in raw_literature.papers if (r.title.lower(), r.year) not in used_keys
+            )
+        ]
 
-        logger.info("Pipeline completed | paper_id=%s", paper_id)
+        storage_mode = await save_paper_record(
+            paper_id,
+            {
+                "paper_id": paper_id,
+                "title": paper_input.title,
+                "input_data": paper_input.model_dump(),
+                "paper": response.model_dump(),
+                "original_abstract": draft.abstract,
+                "original_sections": [s.model_dump() for s in draft.sections],
+                "original_references": [r.model_dump() for r in literature.papers],
+                "all_references": [r.model_dump() for r in (literature.papers + extra_refs)],
+                "diagram_spec": diag_spec,
+            },
+        )
+        response.storage_mode = storage_mode
+
+        logger.info("Pipeline completed | paper_id=%s | storage=%s", paper_id, storage_mode)
         yield _event(STAGE_DONE, "completed", response.model_dump())
 
     except asyncio.TimeoutError as exc:
@@ -240,19 +282,11 @@ async def _timed(coro, stage: str):
 
 
 async def _save_to_db(paper_id: str, title: str, response: GeneratedPaperResponse) -> None:
-    db = get_db()
-    if db is None:
-        logger.debug("MongoDB not available – skipping history save.")
-        return
-    try:
-        doc = {
-            "_id": paper_id,
+    await save_paper_record(
+        paper_id,
+        {
+            "paper_id": paper_id,
             "title": title,
-            "created_at": datetime.now(timezone.utc).isoformat(),
             "paper": response.model_dump(),
-        }
-        # upsert so a duplicate paper_id never crashes the save
-        await db["papers"].replace_one({"_id": paper_id}, doc, upsert=True)
-        logger.info("Saved paper %s to MongoDB.", paper_id)
-    except Exception as exc:
-        logger.warning("Failed to save to MongoDB: %s", exc)
+        },
+    )

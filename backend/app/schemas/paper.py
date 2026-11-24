@@ -134,6 +134,7 @@ class DraftSection(BaseModel):
     section_name: str
     content: str             # drafted text with [n] citations
     is_placeholder: bool = False
+    user_edited: bool = False
 
 
 class WriterOutput(BaseModel):
@@ -147,6 +148,7 @@ class WriterOutput(BaseModel):
 class ReviewWarning(BaseModel):
     severity: str            # "error" | "warning" | "info"
     message: str
+    section: Optional[str] = None
 
 
 class ReviewerOutput(BaseModel):
@@ -159,6 +161,9 @@ class FigureItem(BaseModel):
     caption: str
     image_path: Optional[str] = None
     url: Optional[str] = None
+    section_name: str = "III. Methodology"
+    figure_number: int = 1
+    is_diagram: bool = False
 
 
 # ── Final response ─────────────────────────────────────────────────────────────
@@ -174,7 +179,25 @@ class GeneratedPaperResponse(BaseModel):
     docx_url: Optional[str] = None
     latex_url: Optional[str] = None
     pdf_url: Optional[str] = None
+    markdown_url: Optional[str] = None
     figure: Optional[FigureItem] = None
+    figures: List[FigureItem] = Field(default_factory=list)
+    diagram_spec: Optional[dict] = None
+    storage_mode: str = "temporary"
+    pdf_method: str = "reportlab"
+    original_abstract: Optional[str] = None
+    original_sections: Optional[List[DraftSection]] = None
+
+
+class PaperUpdateRequest(BaseModel):
+    abstract: Optional[str] = None
+    sections: Optional[List[DraftSection]] = None
+    index_terms: Optional[List[str]] = None
+    edited_sections: Optional[List[str]] = None
+
+
+class RegenerateSectionRequest(BaseModel):
+    section_name: str = Field(..., min_length=2)
 
 
 # ── History ───────────────────────────────────────────────────────────────────
