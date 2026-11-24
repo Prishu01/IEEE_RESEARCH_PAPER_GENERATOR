@@ -673,3 +673,92 @@ def test_fabricated_citation_rejected():
     review = asyncio.run(ReviewerAgent().run(raw_draft, lit, figure={"id": "fig1", "caption": "Arch"}))
     assert review.passed is False
     assert any(w.severity == "error" and "[99]" in w.message for w in review.warnings)
+
+
+# ── Commit 1: Writer grounding & deterministic placeholder enforcement ─────────
+
+def test_writer_grounding_replaces_invented_metrics_when_results_blank():
+    """When Results is blank, invented metrics/hardware/comparative claims are replaced with [TO BE FILLED: ...]."""
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan
+
+    inp = ResearchPaperInput(
+        title="Real-Time Plant Disease Detection Using Lightweight CNNs",
+        problem_statement="Manual crop disease identification is slow for rural farmers.",
+        description="A MobileNetV3 leaf disease classifier converted to TensorFlow Lite.",
+        technologies=["Python", "TensorFlow", "MobileNetV3", "Raspberry Pi"],
+        dataset="PlantVillage",
+        methodology="Images resized to 224x224 with 15% random brightness scaling train MobileNetV3.",
+        results=None,
+    )
+    plan = PlannerOutput(
+        sections=[
+            IEEESectionPlan(section_name="I. Introduction", guidance="Intro"),
+            IEEESectionPlan(section_name="II. Related Work", guidance="Related"),
+            IEEESectionPlan(section_name="III. Methodology", guidance="Methods"),
+            IEEESectionPlan(section_name="V. Results and Discussion", guidance="Results", placeholder=True),
+            IEEESectionPlan(section_name="VI. Conclusion", guidance="Conclusion"),
+        ],
+        search_queries=["plant disease"],
+        index_terms=["Plant disease"],
+        missing_info_flags=["Results not provided"],
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="LeafNet", authors=["J. Doe"], year=2024, source_api="arxiv")],
+        query_used=["plant disease"],
+    )
+
+    fabricated_llm_json = json.dumps({
+        "abstract": (
+            "We propose MobileNetV3 delivering 94.3% accuracy and competitive accuracy "
+            "at sub-90 ms latency on a Raspberry Pi 4 in 3.2 MB, outperforming state-of-the-art methods [1]."
+        ),
+        "index_terms": ["CNN", "Edge"],
+        "sections": [
+            {"section_name": "I. Introduction", "content": "Leaf classification matters [1].", "is_placeholder": False},
+            {"section_name": "II. Related Work", "content": "Prior CNN studies exist [1].", "is_placeholder": False},
+            {
+                "section_name": "III. Methodology",
+                "content": (
+                    "Images resized to 224x224 with 15% brightness scaling are trained with learning rate 1e-4 "
+                    "for 25 epochs on 38 classes in Fig. 1."
+                ),
+                "is_placeholder": False,
+            },
+            {
+                "section_name": "V. Results and Discussion",
+                "content": "The model reaches 94.3% accuracy, F1 score 0.93, and 3.2 MB size on Raspberry Pi 4, outperforms baselines.",
+                "is_placeholder": False,
+            },
+            {"section_name": "VI. Conclusion", "content": "A compact architecture was presented.", "is_placeholder": False},
+        ],
+    })
+
+    with patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock) as m_chat:
+        m_chat.return_value = fabricated_llm_json
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    combined = out.abstract + " " + " ".join(s.content for s in out.sections)
+    for forbidden in (
+        "94.3",
+        "3.2 MB",
+        "90 ms",
+        "25 epochs",
+        "1e-4",
+        "Raspberry Pi 4",
+        "0.93",
+        "38 classes",
+        "outperform",
+        "state-of-the-art",
+        "competitive accuracy",
+    ):
+        assert forbidden.lower() not in combined.lower(), f"Fabricated token survived: {forbidden}"
+
+    # User-provided numbers (224x224 and 15%) remain intact
+    assert "224x224" in combined
+    assert "15%" in combined
+
+    # Both Abstract and Results contain explicit [TO BE FILLED: ...] placeholders
+    assert "[TO BE FILLED:" in out.abstract
+    results_sec = next(s for s in out.sections if "result" in s.section_name.lower())
+    assert results_sec.is_placeholder is True
+    assert "[TO BE FILLED:" in results_sec.content

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import List
+from typing import Any, Callable, List, Tuple
 
 from app.agents.base import BaseAgent
 from app.agents.llm_client import chat_complete
@@ -26,20 +26,22 @@ You are the Writer Agent in a multi-agent IEEE research paper generator.
 
 RULES (strictly enforced):
 1. Draft each IEEE section in formal academic English. Keep sections SHORT and focused:
-   - Abstract: exactly 120-150 words
+   - Abstract: 120-150 words
    - Introduction: 100-130 words
-   - Related Work: 100-130 words (cite 3-5 references)
+   - Related Work: 100-130 words (cite relevant references)
    - Methodology: 130-160 words
    - Implementation: 100-130 words
    - Results and Discussion: 120-150 words
    - Conclusion: 80-100 words
    - Future Work: 60-80 words
-2. You may ONLY cite papers from the provided citation pool using [1], [2], etc.
+2. You may ONLY cite papers from the provided citation pool using [1], [2], etc. Match each citation to the sentence topic using the reference title/abstract.
 3. Do NOT invent any citation numbers beyond what is in the pool.
-4. If results data is missing, write "[Insert experimental results here]" as placeholder.
-5. Do NOT fabricate accuracy scores or performance metrics not given by the user.
-6. A system architecture diagram exists as "Fig. 1: <caption>". You MUST cite it once in the Methodology section as "Fig. 1" (e.g., "The proposed architecture is illustrated in Fig. 1.").
-7. Return ONLY a valid JSON object — no text before or after. Schema:
+4. GROUNDING RULE (CRITICAL): Any number, percentage, metric (accuracy, F1, precision, recall, MB, ms, FPS), hyperparameter (epochs, learning rate, batch size, train/val/test split), hardware model/version (e.g. Raspberry Pi 4, RTX 3090), or dataset size MUST come explicitly from the user's input fields.
+   - If a value is NOT in the user's input, NEVER invent it — write an explicit placeholder such as [TO BE FILLED: accuracy], [TO BE FILLED: latency], [TO BE FILLED: model size], [TO BE FILLED: epochs], or [TO BE FILLED: hardware].
+5. COMPARATIVE CLAIMS RULE: NEVER write comparative claims ("outperforms", "state-of-the-art", "competitive accuracy", "superior") unless the user's Results field explicitly provides those comparison findings.
+6. When Results is blank / "Not provided", BOTH the Abstract and the Results and Discussion section MUST use [TO BE FILLED: ...] placeholders and set "is_placeholder": true on Results and Discussion.
+7. A system architecture diagram exists as "Fig. 1: <caption>". You MUST cite it once in the Methodology section as "Fig. 1" (e.g., "The proposed architecture is illustrated in Fig. 1.").
+8. Return ONLY a valid JSON object — no text before or after. Schema:
 {
   "abstract": "<120-150 word abstract>",
   "index_terms": ["term1", "term2", "term3", "term4"],
@@ -48,6 +50,25 @@ RULES (strictly enforced):
   ]
 }
 """
+
+
+# Characters normalized during grounding comparison (handles Unicode hyphens/spaces)
+_GROUNDING_CHAR_TRANS = str.maketrans({
+    "\u2010": "-",
+    "\u2011": "-",
+    "\u2012": "-",
+    "\u2013": "-",
+    "\u2212": "-",
+    "\u00a0": " ",
+    "\u2009": " ",
+    "\u200a": " ",
+    "\u202f": " ",
+})
+
+
+def _norm_for_grounding(text: str) -> str:
+    """Normalize hyphens, non-breaking spaces, and whitespace for comparison."""
+    return re.sub(r"\s+", " ", text.translate(_GROUNDING_CHAR_TRANS)).strip().lower()
 
 
 class WriterAgent(BaseAgent):
@@ -85,6 +106,9 @@ class WriterAgent(BaseAgent):
         valid_nums = {p.ref_number for p in literature.papers}
         output = self._sanitize_citations(output, valid_nums)
 
+        # ── Enforce strict grounding against user input ───────────────────────
+        output = self._enforce_grounding(output, input_data)
+
         # ── Ensure Fig. 1 is cited once in Methodology ─────────────────────────
         output = self._ensure_figure_citation(output)
 
@@ -116,14 +140,24 @@ class WriterAgent(BaseAgent):
             plan_lines.append(f"  - {s.section_name}{flag}")
         plan_text = "\n".join(plan_lines)
 
+        results_text = d.results.strip() if d.results else ""
+        if results_text:
+            results_line = f"Results: {results_text}"
+        else:
+            results_line = (
+                "Results: NOT PROVIDED (blank). You MUST use explicit [TO BE FILLED: ...] "
+                "placeholders in BOTH Abstract and Results and Discussion, and do NOT invent "
+                "any metrics, hyperparameters, hardware versions, or comparative claims."
+            )
+
         return f"""=== PROJECT INFO ===
 Title: {d.title}
-Problem: {d.problem_statement[:300]}
-Description: {d.description[:300]}
+Problem: {d.problem_statement[:400]}
+Description: {d.description[:400]}
 Technologies: {techs}
 Dataset: {d.dataset or "Not provided"}
-Methodology: {d.methodology[:300]}
-Results: {d.results or "Not provided"}
+Methodology: {d.methodology[:400]}
+{results_line}
 Venue: {d.target_venue or "Not specified"}
 
 === SECTIONS TO DRAFT ===
@@ -344,5 +378,170 @@ Draft all sections now. Return only the JSON object."""
         return WriterOutput(
             sections=updated_sections,
             abstract=writer_output.abstract,
+            index_terms=writer_output.index_terms,
+        )
+
+    # ── Grounding enforcement ─────────────────────────────────────────────────
+
+    def _enforce_grounding(
+        self,
+        writer_output: WriterOutput,
+        input_data: ResearchPaperInput,
+    ) -> WriterOutput:
+        """
+        Deterministically strip/replace ungrounded numbers, metrics,
+        hyperparameters, hardware versions, dataset sizes, and unsupported
+        comparative claims with [TO BE FILLED: ...] placeholders.
+        """
+        input_parts = [
+            input_data.title or "",
+            input_data.problem_statement or "",
+            input_data.description or "",
+            " ".join(input_data.technologies or []),
+            input_data.dataset or "",
+            input_data.methodology or "",
+            input_data.results or "",
+            input_data.target_venue or "",
+        ]
+        allowed_norm = _norm_for_grounding(" ".join(input_parts))
+        allowed_compact = allowed_norm.replace(" ", "")
+        has_results = bool(input_data.results and input_data.results.strip())
+
+        def _is_grounded(token: str) -> bool:
+            norm = _norm_for_grounding(token)
+            return bool(norm) and (norm in allowed_norm or norm.replace(" ", "") in allowed_compact)
+
+        def _replace_if_ungrounded(
+            text: str,
+            pattern: str,
+            placeholder: str | Callable[[str, re.Match], str],
+            flags: int = re.IGNORECASE,
+        ) -> str:
+            def _sub(m: re.Match) -> str:
+                matched = m.group(0)
+                if _is_grounded(matched):
+                    return matched
+                if callable(placeholder):
+                    return placeholder(text, m)
+                return placeholder
+
+            return re.sub(pattern, _sub, text, flags=flags)
+
+        def _pct_placeholder(full_text: str, m: re.Match) -> str:
+            window = full_text[max(0, m.start() - 35):min(len(full_text), m.end() + 35)].lower()
+            if any(k in window for k in ("accuracy", "top-1", "top‑1", "precision", "recall")):
+                return "[TO BE FILLED: accuracy]"
+            return "[TO BE FILLED: metric]"
+
+        # Ordered rules: specific multi-word metrics/hyperparameters before standalone units
+        rules: List[Tuple[str, str | Callable[[str, re.Match], str]]] = [
+            # Learning rates (labeled or scientific notation like 1e-4 / 1e‑4)
+            (
+                r"(?:learning\s+rate(?:\s+of)?|lr)\s*(?:is|=|:)?\s*(?:\d+(?:\.\d+)?\s*[eE][\-–\u2010-\u2012\u2212+]?\d+|0\.\d+)",
+                "learning rate [TO BE FILLED: learning rate]",
+            ),
+            (
+                r"(?<![A-Za-z0-9])\d+(?:\.\d+)?[eE][\-–\u2010-\u2012\u2212]\d+\b",
+                "[TO BE FILLED: learning rate]",
+            ),
+            # Named metrics without % (F1, mAP, AUC)
+            (
+                r"\bF1(?:[-\s]*score)?\s*(?:of|is|=|:)?\s*\d+(?:\.\d+)?%?",
+                "[TO BE FILLED: F1 score]",
+            ),
+            (
+                r"\b(?:mAP|AUC)\s*(?:of|is|=|:)?\s*\d+(?:\.\d+)?%?",
+                "[TO BE FILLED: accuracy]",
+            ),
+            # Percentages (e.g. 94.3%, ±20 %, 99 %)
+            (
+                r"(?:(?:sub[-\u2010-\u2012\u2212\s]*|~|±|around|approximately|up\s+to)\s*)?\d+(?:\.\d+)?\s*%",
+                _pct_placeholder,
+            ),
+            # Memory / model sizes
+            (
+                r"\b\d+(?:\.\d+)?\s*(?:MB|GB|KB|MiB|GiB|TB)\b",
+                "[TO BE FILLED: model size]",
+            ),
+            # Inference latency / runtime in ms
+            (
+                r"(?:(?:\b(?:sub|under|below)[-\u2010-\u2012\u2212\s]*)|~)?\b\d+(?:\.\d+)?\s*(?:ms|msec|milliseconds?)\b",
+                "[TO BE FILLED: latency]",
+            ),
+            # Epochs
+            (
+                r"\b\d+\s+epochs?\b",
+                "[TO BE FILLED: epochs]",
+            ),
+            # Hardware models with invented version/series numbers
+            (
+                r"\bRaspberry\s+Pi\s+\d+(?:\s*B\+?)?\b",
+                "[TO BE FILLED: hardware]",
+            ),
+            (
+                r"\bNVIDIA\s+(?:Jetson\s+[A-Za-z0-9]+|(?:RTX|GTX|Tesla)\s+\d+[A-Za-z]*)\b|\b(?:Jetson\s+(?:Nano|Xavier|Orin|TX\d)|(?:RTX|GTX)\s+\d{3,4}(?:\s*Ti)?|Tesla\s+[VTPA]\d+|A100|H100)\b",
+                "[TO BE FILLED: hardware]",
+            ),
+            # Dataset splits & counts not present in input
+            (
+                r"\b\d{1,2}/\d{1,2}/\d{1,2}\s+(?:train/validation/test|train/val/test|split)\b",
+                "[TO BE FILLED: dataset split]",
+            ),
+            (
+                r"\b\d[\d,]*\s*(?:images|samples|classes|instances)\b",
+                "[TO BE FILLED: dataset size]",
+            ),
+        ]
+
+        comparative_patterns = [
+            r"\b(?:significantly\s+)?outperform(?:s|ed|ing)?\b",
+            r"\bstate[-\u2010-\u2012\u2212\s]+of[-\u2010-\u2012\u2212\s]+the[-\u2010-\u2012\u2212\s]+art\b",
+            r"\bcompetitive\s+(?:accuracy|performance|results)\b",
+            r"\bsuperior\s+(?:accuracy|performance|results)\b",
+        ]
+
+        def _ground_text(text: str) -> str:
+            out = text
+            for pattern, repl in rules:
+                out = _replace_if_ungrounded(out, pattern, repl)
+            if not has_results:
+                for comp_pat in comparative_patterns:
+                    out = re.sub(
+                        comp_pat,
+                        "[TO BE FILLED: comparative evaluation]",
+                        out,
+                        flags=re.IGNORECASE,
+                    )
+            return out
+
+        clean_abstract = _ground_text(writer_output.abstract)
+        if not has_results and "[TO BE FILLED:" not in clean_abstract:
+            clean_abstract = (
+                clean_abstract.rstrip()
+                + " Experimental results remain [TO BE FILLED: evaluation metrics]."
+            )
+
+        clean_sections: List[DraftSection] = []
+        for sec in writer_output.sections:
+            content = _ground_text(sec.content)
+            is_ph = sec.is_placeholder
+            if not has_results and "result" in sec.section_name.lower():
+                is_ph = True
+                if "[TO BE FILLED:" not in content:
+                    content = (
+                        content.rstrip()
+                        + " Quantitative performance metrics are [TO BE FILLED: accuracy, latency, and model size]."
+                    )
+            clean_sections.append(
+                DraftSection(
+                    section_name=sec.section_name,
+                    content=content,
+                    is_placeholder=is_ph,
+                )
+            )
+
+        return WriterOutput(
+            sections=clean_sections,
+            abstract=clean_abstract,
             index_terms=writer_output.index_terms,
         )
