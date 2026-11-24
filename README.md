@@ -119,11 +119,15 @@ major_ieee/
 │       │   ├── planner_agent.py      # 🧠 IEEE section plan + search query generation
 │       │   ├── literature_agent.py   # 🔍 Multi-API concurrent literature search
 │       │   ├── writer_agent.py       # ✍️  Section-by-section draft generation
-│       │   ├── formatter_agent.py    # 📐 DOCX + LaTeX file creation
-│       │   └── reviewer_agent.py     # ✅ Citation & completeness review
+│       │   ├── diagram_agent.py      # 📊 System architecture diagram JSON generator
+│       │   ├── formatter_agent.py    # 📐 DOCX + LaTeX + PDF export orchestration
+│       │   └── reviewer_agent.py     # ✅ Citation, figure & completeness review
+│       │
+│       ├── diagrams.py               # Graphviz PNG renderer (300 DPI)
+│       ├── exporters.py              # IEEE DOCX & LaTeX (.zip + figures/) builders
 │       │
 │       ├── orchestrator/
-│       │   └── pipeline.py           # Runs all 5 agents in sequence; emits SSE events
+│       │   └── pipeline.py           # Runs all 6 agents in sequence; emits SSE events
 │       │
 │       ├── api/
 │       │   └── papers.py             # FastAPI route handlers
@@ -134,14 +138,18 @@ major_ieee/
 │       └── services/
 │           └── history_service.py    # MongoDB CRUD for paper history
 │
-└── frontend/
-    ├── index.html                    # Paper generation form + live progress UI
-    ├── history.html                  # Saved papers list
-    ├── css/
-    │   └── style.css
-    └── js/
-        ├── main.js                   # Generation form + SSE event handling
-        └── history.js                # History page logic
+└── frontend-react/                   # Single React + Vite frontend
+    ├── vite.config.js                # Dev server proxy to FastAPI (port 8000)
+    └── src/
+        ├── App.jsx                   # 6-stage SSE pipeline & /history routing
+        ├── services/paperApi.js      # Validation, SSE stream, and history API calls
+        └── components/
+            ├── ProjectForm.jsx       # Research paper input form
+            ├── ProgressStepper.jsx   # 6-agent pipeline stepper
+            ├── AgentWorkflow.jsx     # Live status cards for all 6 agents
+            ├── PaperPreview.jsx      # Draft preview + Fig. 1 + Remove diagram
+            ├── ExportActions.jsx     # DOCX, LaTeX (.zip), PDF download links
+            └── HistoryPage.jsx       # Saved papers archive (/history)
 ```
 
 ---
@@ -243,7 +251,9 @@ npm run dev
 Open **http://localhost:5173**. Vite proxies `/papers`, `/figures`, `/api`, and `/health` (including SSE streaming and downloads) to `http://127.0.0.1:8000`.
 
 #### Production mode (single FastAPI server)
-1. **Build the React frontend:**
+> **Important:** You **must** run `npm run build` in `frontend-react/` before starting FastAPI in production so `frontend-react/dist` exists for FastAPI to serve at `/` and `/history`.
+
+1. **Build the React frontend (required before serving production):**
 ```powershell
 cd frontend-react
 npm install
