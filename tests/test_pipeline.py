@@ -511,3 +511,165 @@ def test_history_endpoint_without_mongodb():
         resp = client.get("/papers/history")
         assert resp.status_code == 200
         assert resp.json() == {"papers": [], "count": 0}
+
+
+# ── Phase 5: End-to-end parity verification tests ─────────────────────────────
+
+def test_downloads_docx_latex_zip_and_pdf(tmp_path):
+    """DOCX, LaTeX (.zip with figures/), and PDF downloads all serve valid files."""
+    import io
+    import uuid
+    from fastapi.testclient import TestClient
+    import main
+    from app.agents.formatter_agent import FormatterAgent
+
+    paper_id = f"test_dl_{uuid.uuid4().hex[:8]}"
+    outputs_subdir = Path(__file__).resolve().parents[1] / "outputs" / paper_id
+
+    img_path = tmp_path / "fig1.png"
+    render({
+        "id": "fig1",
+        "nodes": [{"id": "n1", "label": "Input"}, {"id": "n2", "label": "Output"}],
+        "edges": [{"from": "n1", "to": "n2"}],
+    }, img_path)
+
+    draft = WriterOutput(
+        abstract="Sample IEEE abstract for download verification.",
+        index_terms=["IEEE", "Automation"],
+        sections=[
+            DraftSection(
+                section_name="III. Methodology",
+                content="Architecture is shown in Fig. 1 with verified workflow [1].",
+                is_placeholder=False,
+            )
+        ],
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="Verified Ref", authors=["A. One"], year=2025, source_api="arxiv")],
+        query_used=["automation"],
+    )
+    fig = {"id": "fig1", "caption": "Download Test Figure", "image_path": str(img_path)}
+
+    try:
+        asyncio.run(
+            FormatterAgent().run(
+                paper_id=paper_id,
+                title="Download Verification Paper",
+                writer_output=draft,
+                literature=lit,
+                author_names="A. One",
+                affiliation="Test Dept",
+                figure=fig,
+            )
+        )
+
+        client = TestClient(main.app)
+
+        # DOCX
+        r_docx = client.get(f"/papers/download/{paper_id}/docx")
+        assert r_docx.status_code == 200
+        assert r_docx.content[:2] == b"PK"
+
+        # LaTeX ZIP
+        r_latex = client.get(f"/papers/download/{paper_id}/latex")
+        assert r_latex.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(r_latex.content), "r") as zf:
+            names = zf.namelist()
+            assert f"{paper_id}.tex" in names
+            assert "figures/fig1.png" in names
+
+        # PDF
+        r_pdf = client.get(f"/papers/download/{paper_id}/pdf")
+        assert r_pdf.status_code == 200
+        assert r_pdf.content.startswith(b"%PDF")
+        assert b"/Subtype /Image" in r_pdf.content
+    finally:
+        shutil.rmtree(outputs_subdir, ignore_errors=True)
+
+
+def test_figures_static_serving():
+    """GET /figures/<filename> serves rendered PNG files."""
+    import uuid
+    from fastapi.testclient import TestClient
+    import main
+
+    figures_dir = Path(__file__).resolve().parents[1] / "data" / "figures"
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"test_fig_{uuid.uuid4().hex[:8]}.png"
+    fig_path = figures_dir / fname
+
+    try:
+        render({
+            "id": "fig1",
+            "nodes": [{"id": "n1", "label": "A"}, {"id": "n2", "label": "B"}],
+            "edges": [{"from": "n1", "to": "n2"}],
+        }, fig_path)
+        assert fig_path.exists()
+
+        client = TestClient(main.app)
+        resp = client.get(f"/figures/{fname}")
+        assert resp.status_code == 200
+        assert resp.content.startswith(b"\x89PNG")
+    finally:
+        fig_path.unlink(missing_ok=True)
+
+
+def test_pipeline_error_event_on_missing_api_key():
+    """Missing API key emits an explicit error stage event without hanging."""
+    paper_in = ResearchPaperInput(
+        title="Missing API Key Handling Test Paper",
+        problem_statement="Testing error propagation when no LLM API key is configured.",
+        description="Ensures SSE stream yields stage=error instead of freezing.",
+        technologies=["Python", "FastAPI"],
+        methodology="Simulate missing key ValueError inside PlannerAgent.",
+    )
+
+    async def _run():
+        return [ev async for ev in run_pipeline(paper_in)]
+
+    with patch("app.orchestrator.pipeline.PlannerAgent.run", new_callable=AsyncMock) as m_plan:
+        m_plan.side_effect = ValueError("No LLM API key configured!")
+        events = asyncio.run(_run())
+
+    err_events = [e for e in events if e["stage"] == "error"]
+    assert len(err_events) == 1
+    assert err_events[0]["status"] == "error"
+    assert "No LLM API key" in err_events[0]["data"]["message"]
+
+
+def test_fabricated_citation_rejected():
+    """Fabricated citation numbers outside the verified pool are stripped by Writer and flagged by Reviewer."""
+    lit = LiteratureOutput(
+        papers=[
+            PaperReference(
+                ref_number=1,
+                title="Verified Paper",
+                authors=["K. Verified"],
+                year=2024,
+                doi="10.1000/verified.1",
+                source_api="crossref",
+            )
+        ],
+        query_used=["verified"],
+    )
+    raw_draft = WriterOutput(
+        abstract="Abstract referencing [1] and fabricated [99] over 100 words " + ("word " * 105),
+        index_terms=["Testing"],
+        sections=[
+            DraftSection(section_name="Introduction", content="Based on [1] and fake [99].", is_placeholder=False),
+            DraftSection(section_name="Related Work", content="Prior work [1].", is_placeholder=False),
+            DraftSection(section_name="Methodology", content="Shown in Fig. 1 using [1].", is_placeholder=False),
+            DraftSection(section_name="Results", content="Evaluated cleanly.", is_placeholder=False),
+            DraftSection(section_name="Conclusion", content="Concluded.", is_placeholder=False),
+        ],
+    )
+
+    # 1. Writer sanitizer strips [99] while keeping [1]
+    sanitized = WriterAgent()._sanitize_citations(raw_draft, {1})
+    assert "[99]" not in sanitized.sections[0].content
+    assert "[1]" in sanitized.sections[0].content
+
+    # 2. Reviewer flags un-sanitized [99] as error -> passed=False
+    review = asyncio.run(ReviewerAgent().run(raw_draft, lit, figure={"id": "fig1", "caption": "Arch"}))
+    assert review.passed is False
+    assert any(w.severity == "error" and "[99]" in w.message for w in review.warnings)
