@@ -1,6 +1,10 @@
+import asyncio
 import os
 import sys
 from pathlib import Path
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 # Ensure backend directory is in sys.path
 backend_dir = Path(__file__).resolve().parents[1] / "backend"
