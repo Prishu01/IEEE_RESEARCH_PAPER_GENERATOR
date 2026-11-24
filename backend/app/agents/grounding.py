@@ -684,11 +684,12 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
 )
 
 _CONTEXT_ENTITY_CUES = (
-    r"\b(?:using|via|with|on|in|through|under|inside|deployed\s+on|built\s+with|built\s+on|"
+    r"(?i:\b(?:using|via|with|on|in|through|under|inside|deployed\s+on|built\s+with|built\s+on|"
     r"powered\s+by|trained\s+on|evaluated\s+on|benchmarked\s+on|simulated\s+in|"
     r"simulated\s+with|simulated\s+on|collected\s+from|stored\s+in|parsed\s+with|"
     r"parsed\s+using|implemented\s+in|implemented\s+with|implemented\s+using)\s+"
-    r"(?:the\s+|an?\s+)?([A-Z][A-Za-z0-9_+#.-]{2,}(?:\s+[A-Z0-9][A-Za-z0-9_+#.-]{1,}){0,2})"
+    r"(?:the\s+|an?\s+)?)"
+    r"([A-Z][A-Za-z0-9_+#.-]{2,}(?:\s+[A-Z0-9][A-Za-z0-9_+#.-]{1,}){0,2})"
 )
 
 
@@ -854,7 +855,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
 
     # 7. Lowercase dot/known unlisted library tokens like scikit-learn handled above;
     #    context-cue proper nouns (e.g., "simulated in Simulink", "trained on ImageNet")
-    for m in re.finditer(_CONTEXT_ENTITY_CUES, masked, re.IGNORECASE):
+    for m in re.finditer(_CONTEXT_ENTITY_CUES, masked):
         # Extract from exact slice to preserve original casing for phrase check
         raw_grp = masked[m.start(1):m.end(1)].strip(".,;:() ")
         if not raw_grp or not raw_grp[0].isupper():
