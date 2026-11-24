@@ -35,14 +35,16 @@ RULES (strictly enforced):
    - Results and Discussion: 120-150 words
    - Conclusion: 80-100 words
    - Future Work: 60-80 words
-2. You may ONLY cite papers from the provided citation pool using [1], [2], etc. Match each citation to the sentence topic using the reference title/abstract.
+2. You may ONLY cite papers from the provided citation pool using [1], [2], etc. Match each citation to the sentence topic using the reference title/abstract. Every claim in Related Work saying "validated", "demonstrated", or "shown in prior studies" MUST have a matching citation [n].
 3. Do NOT invent any citation numbers beyond what is in the pool.
-4. GROUNDING RULE (CRITICAL): Any number, percentage, metric (accuracy, F1, precision, recall, MB, ms, FPS), hyperparameter (epochs, learning rate, batch size, train/val/test split), hardware model/version (e.g. Raspberry Pi 4, RTX 3090), or dataset size MUST come explicitly from the user's input fields.
-   - If a value is NOT in the user's input, NEVER invent it — write an explicit placeholder such as [TO BE FILLED: accuracy], [TO BE FILLED: latency], [TO BE FILLED: model size], [TO BE FILLED: epochs], or [TO BE FILLED: hardware].
-5. COMPARATIVE CLAIMS RULE: NEVER write comparative claims ("outperforms", "state-of-the-art", "competitive accuracy", "superior") unless the user's Results field explicitly provides those comparison findings.
-6. When Results is blank / "Not provided", BOTH the Abstract and the Results and Discussion section MUST use [TO BE FILLED: ...] placeholders and set "is_placeholder": true on Results and Discussion.
-7. A system architecture diagram exists as "Fig. 1: <caption>". You MUST cite it once in the Methodology section as "Fig. 1" (e.g., "The proposed architecture is illustrated in Fig. 1.").
-8. Return ONLY a valid JSON object — no text before or after. Schema:
+4. GROUNDING RULE (CRITICAL): Any number, metric (%, MB, ms, FPS, accuracy, F1), hyperparameter (epochs, learning rate, batch size, top-k=N, chunk size/overlap, embedding dimension), named model variant (e.g. all-MiniLM-L6-v2, MobileNetV3-small), unlisted library/tool (e.g. PyMuPDF, Docker), software version (e.g. Python 3.10), hardware model/version (e.g. Raspberry Pi 4), index type (e.g. flat index, HNSW), or study/sample size (e.g. 50 students) MUST come explicitly from the user's input fields.
+   - Only cite tools/technologies listed in the user's Technologies/Methodology fields.
+   - If a specific value is NOT in the user's input, NEVER invent it — write generic wording or an explicit placeholder such as [TO BE FILLED: chunk size], [TO BE FILLED: embedding dimension], [TO BE FILLED: top-k value], [TO BE FILLED: model name], [TO BE FILLED: accuracy], or [TO BE FILLED: epochs].
+5. IMPLEMENTATION SECTION RULE: If the user supplied no implementation details beyond Technologies, keep the Implementation section generic and built ONLY from the user's input — do NOT invent filenames, endpoints, libraries, version numbers, containerization, or deployment details.
+6. NO INVENTED RESULTS OR COMPARATIVE CLAIMS: NEVER write comparative claims ("outperforms", "state-of-the-art", "competitive accuracy") or outcome claims ("preliminary evaluations demonstrate", "early results suggest", "demonstrates the feasibility", "delivers accurate") unless backed by the user's Results field.
+7. When Results is blank / "Not provided", Abstract and Conclusion MUST only describe what was built and what will be evaluated, and BOTH Abstract and Results and Discussion MUST use [TO BE FILLED: ...] placeholders (with "is_placeholder": true on Results and Discussion).
+8. A system architecture diagram exists as "Fig. 1: <caption>". You MUST cite it once in the Methodology section as "Fig. 1" (e.g., "The proposed architecture is illustrated in Fig. 1.").
+9. Return ONLY a valid JSON object — no text before or after. Schema:
 {
   "abstract": "<120-150 word abstract>",
   "index_terms": ["term1", "term2", "term3", "term4"],
@@ -70,6 +72,62 @@ _GROUNDING_CHAR_TRANS = str.maketrans({
 def _norm_for_grounding(text: str) -> str:
     """Normalize hyphens, non-breaking spaces, and whitespace for comparison."""
     return re.sub(r"\s+", " ", text.translate(_GROUNDING_CHAR_TRANS)).strip().lower()
+
+
+def build_user_allowlist(input_data: ResearchPaperInput) -> Tuple[str, str]:
+    """Return normalized allow-list strings (spaced and compact) from all user input fields."""
+    input_parts = [
+        input_data.title or "",
+        input_data.problem_statement or "",
+        input_data.description or "",
+        " ".join(input_data.technologies or []),
+        input_data.dataset or "",
+        input_data.methodology or "",
+        input_data.results or "",
+        input_data.target_venue or "",
+    ]
+    joined = " ".join(input_parts)
+    norm = _norm_for_grounding(joined)
+    return norm, norm.replace(" ", "")
+
+
+def is_token_grounded(token: str, allowed_norm: str, allowed_compact: str) -> bool:
+    """True if normalized token (with hyphens or spaces) appears in the user input allow-list."""
+    norm = _norm_for_grounding(token)
+    if not norm:
+        return True
+    return (
+        norm in allowed_norm
+        or norm.replace(" ", "") in allowed_compact
+        or norm.replace("-", " ") in allowed_norm
+        or norm.replace("-", "") in allowed_compact
+    )
+
+
+# Non-tool CamelCase tokens & common hyphenated adjectives/units that must not false-positive
+_NON_TOOL_CAMELCASE = {
+    "arxiv", "github", "gitlab", "ieee", "ieeetran", "latex", "bibtex",
+    "javascript", "typescript", "postscript", "chatgpt",
+}
+_SAFE_HYPHEN_SEGMENTS = {"bit", "way", "stage", "step", "fold", "class", "layer", "shot", "hop"}
+
+
+def _is_hyphenated_model_id(token: str) -> bool:
+    """Detect hyphenated model identifiers like all-MiniLM-L6-v2, MobileNetV3-small, bge-base-en."""
+    norm = _norm_for_grounding(token)
+    parts = [p for p in norm.split("-") if p]
+    if len(parts) < 2:
+        return False
+    if parts[-1] in {"small", "large", "base", "tiny", "mini", "nano", "xl", "xxl"} and any(
+        ch.isupper() for ch in token
+    ):
+        return True
+    if norm.startswith(("all-", "bge-", "e5-", "text-embedding-", "gpt-", "llama-", "claude-", "bert-", "roberta-", "qwen", "mistral-")):
+        return True
+    if any(p in _SAFE_HYPHEN_SEGMENTS for p in parts):
+        return False
+    has_mixed_alnum = any(re.search(r"[a-z]+\d+|\d+[a-z]+", p) for p in parts)
+    return has_mixed_alnum and len(parts) >= 3
 
 
 _MANDATORY_SECTION_KEYS = (
@@ -193,8 +251,9 @@ class WriterAgent(BaseAgent):
         else:
             results_line = (
                 "Results: NOT PROVIDED (blank). You MUST use explicit [TO BE FILLED: ...] "
-                "placeholders in BOTH Abstract and Results and Discussion, and do NOT invent "
-                "any metrics, hyperparameters, hardware versions, or comparative claims."
+                "placeholders in BOTH Abstract and Results and Discussion. Abstract and Conclusion "
+                "must only describe what was built and what will be evaluated — NO invented numbers, "
+                "design parameters (chunk size, k=N, dim), unlisted tools/versions, outcome claims, or comparative claims."
             )
 
         return f"""=== PROJECT INFO ===
@@ -209,6 +268,7 @@ Venue: {d.target_venue or "Not specified"}
 
 === SECTIONS TO DRAFT ===
 {plan_text}
+(Note for Implementation: keep it generic using ONLY the listed Technologies; do not invent files, libraries, versions, or deployment containers.)
 
 === CITATION POOL ===
 (Cite [n] ONLY when reference [n]'s title/topic matches the claim in that sentence.)
@@ -550,27 +610,16 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
         input_data: ResearchPaperInput,
     ) -> WriterOutput:
         """
-        Deterministically strip/replace ungrounded numbers, metrics,
-        hyperparameters, hardware versions, dataset sizes, and unsupported
-        comparative claims with [TO BE FILLED: ...] placeholders.
+        Deterministically replace ungrounded numbers, metrics, hyperparameters,
+        design parameters (chunk size/overlap, top-k=N, embedding dims), named models,
+        unlisted libraries/tools, software versions, index types, sample sizes, and
+        unsupported comparative/outcome claims using user input as the allow-list.
         """
-        input_parts = [
-            input_data.title or "",
-            input_data.problem_statement or "",
-            input_data.description or "",
-            " ".join(input_data.technologies or []),
-            input_data.dataset or "",
-            input_data.methodology or "",
-            input_data.results or "",
-            input_data.target_venue or "",
-        ]
-        allowed_norm = _norm_for_grounding(" ".join(input_parts))
-        allowed_compact = allowed_norm.replace(" ", "")
+        allowed_norm, allowed_compact = build_user_allowlist(input_data)
         has_results = bool(input_data.results and input_data.results.strip())
 
         def _is_grounded(token: str) -> bool:
-            norm = _norm_for_grounding(token)
-            return bool(norm) and (norm in allowed_norm or norm.replace(" ", "") in allowed_compact)
+            return is_token_grounded(token, allowed_norm, allowed_compact)
 
         def _replace_if_ungrounded(
             text: str,
@@ -594,67 +643,188 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 return "[TO BE FILLED: accuracy]"
             return "[TO BE FILLED: metric]"
 
-        # Ordered rules: specific multi-word metrics/hyperparameters before standalone units
-        rules: List[Tuple[str, str | Callable[[str, re.Match], str]]] = [
+        def _version_repl(_full_text: str, m: re.Match) -> str:
+            tool = m.group(1)
+            if tool.lower() in {"fig", "figure", "table", "section", "v1", "v2", "v3"}:
+                return m.group(0)
+            if _is_grounded(tool):
+                return tool
+            return "[TO BE FILLED: tool]"
+
+        def _hyphen_model_repl(_full_text: str, m: re.Match) -> str:
+            token = m.group(1)
+            if _is_grounded(token):
+                return m.group(0)
+            if _is_hyphenated_model_id(token):
+                return "[TO BE FILLED: model name]"
+            return m.group(0)
+
+        def _camelcase_tool_repl(_full_text: str, m: re.Match) -> str:
+            token = m.group(1)
+            if _is_grounded(token) or token.lower() in _NON_TOOL_CAMELCASE:
+                return token
+            if "pdf" in token.lower():
+                return "a PDF parser"
+            return "[TO BE FILLED: tool]"
+
+        # Ordered rules: specific multi-word parameters/metrics before standalone specifics
+        rules: List[Tuple[str, str | Callable[[str, re.Match], str], int]] = [
+            # Chunk sizes & overlaps (grammatical phrasing first)
+            (
+                r"\b\d+[-\u2010-\u2012\u2212\s]+(?:character|char|token|word|byte)s?\s+(?:chunks?|segments?|windows?)\b",
+                "chunks of [TO BE FILLED: chunk size]",
+                re.IGNORECASE,
+            ),
+            (
+                r"\b(?:with\s+)?(?:a\s+)?\d+[-\u2010-\u2012\u2212\s]+(?:character|char|token|word|byte)s?\s+overlap\b",
+                lambda _t, m: ("with " if m.group(0).lower().startswith("with ") else "") + "[TO BE FILLED: chunk overlap] overlap",
+                re.IGNORECASE,
+            ),
+            (
+                r"\b\d+[-\u2010-\u2012\u2212\s]+(?:character|char|token|word|byte)s?\b",
+                "[TO BE FILLED: chunk size]",
+                re.IGNORECASE,
+            ),
+            # Top-k with numeric values (plain 'top-k' without a value stays intact)
+            (
+                r"\btop[-\u2010-\u2012\u2212\s]*k\s*\(\s*k\s*=\s*\d+\s*\)",
+                "top-k ([TO BE FILLED: top-k value])",
+                re.IGNORECASE,
+            ),
+            (
+                r"\bk\s*=\s*\d+\b",
+                "[TO BE FILLED: top-k value]",
+                re.IGNORECASE,
+            ),
+            (
+                r"\btop[-\u2010-\u2012\u2212]\d+\b",
+                lambda _t, m: m.group(0) if "top-1" in m.group(0).lower() else "top-[TO BE FILLED: top-k value]",
+                re.IGNORECASE,
+            ),
+            # Embedding dimensions
+            (
+                r"\b\d+[-\u2010-\u2012\u2212\s]*(?:dimensional|dim)\b",
+                "[TO BE FILLED: embedding dimension]",
+                re.IGNORECASE,
+            ),
+            (
+                r"\bdimensions?\s*(?:of|=|:)?\s*\d+\b",
+                "dimension [TO BE FILLED: embedding dimension]",
+                re.IGNORECASE,
+            ),
+            # Index types
+            (
+                r"\b(?:IndexFlatL2|IndexFlatIP|IndexIVFFlat|flat\s+index|IVF(?:PQ|Flat)?\s+index|HNSW\s+index|Annoy\s+index)\b",
+                "vector index",
+                re.IGNORECASE,
+            ),
+            # Study / sample sizes
+            (
+                r"\b(?:a\s+sample\s+of\s+)?\d[\d,]*\s+(?:students?|users?|participants?|subjects?|respondents?|volunteers?|patients?)\b",
+                "[TO BE FILLED: sample size]",
+                re.IGNORECASE,
+            ),
             # Learning rates (labeled or scientific notation like 1e-4 / 1e‑4)
             (
                 r"(?:learning\s+rate(?:\s+of)?|lr)\s*(?:is|=|:)?\s*(?:\d+(?:\.\d+)?\s*[eE][\-–\u2010-\u2012\u2212+]?\d+|0\.\d+)",
                 "learning rate [TO BE FILLED: learning rate]",
+                re.IGNORECASE,
             ),
             (
                 r"(?<![A-Za-z0-9])\d+(?:\.\d+)?[eE][\-–\u2010-\u2012\u2212]\d+\b",
                 "[TO BE FILLED: learning rate]",
+                re.IGNORECASE,
             ),
             # Named metrics without % (F1, mAP, AUC)
             (
                 r"\bF1(?:[-\s]*score)?\s*(?:of|is|=|:)?\s*\d+(?:\.\d+)?%?",
                 "[TO BE FILLED: F1 score]",
+                re.IGNORECASE,
             ),
             (
                 r"\b(?:mAP|AUC)\s*(?:of|is|=|:)?\s*\d+(?:\.\d+)?%?",
                 "[TO BE FILLED: accuracy]",
+                re.IGNORECASE,
             ),
             # Percentages (e.g. 94.3%, ±20 %, 99 %)
             (
                 r"(?:(?:sub[-\u2010-\u2012\u2212\s]*|~|±|around|approximately|up\s+to)\s*)?\d+(?:\.\d+)?\s*%",
                 _pct_placeholder,
+                re.IGNORECASE,
             ),
             # Memory / model sizes
             (
-                r"\b\d+(?:\.\d+)?\s*(?:MB|GB|KB|MiB|GiB|TB)\b",
+                r"\b\d+(?:\.\d+)?\s*(?:MB|GB|KB|MiB|GiB|TB|kB)\b",
                 "[TO BE FILLED: model size]",
+                re.IGNORECASE,
             ),
             # Inference latency / runtime in ms
             (
                 r"(?:(?:\b(?:sub|under|below)[-\u2010-\u2012\u2212\s]*)|~)?\b\d+(?:\.\d+)?\s*(?:ms|msec|milliseconds?)\b",
                 "[TO BE FILLED: latency]",
+                re.IGNORECASE,
             ),
             # Epochs & batch size
             (
                 r"\b\d+\s+epochs?\b",
                 "[TO BE FILLED: epochs]",
+                re.IGNORECASE,
             ),
             (
                 r"\bbatch\s+size(?:\s+of)?\s*(?:is|=|:)?\s*\d+\b",
                 "batch size [TO BE FILLED: batch size]",
+                re.IGNORECASE,
             ),
             # Hardware models with invented version/series numbers
             (
                 r"\bRaspberry\s+Pi\s+\d+(?:\s*B\+?)?\b",
                 "[TO BE FILLED: hardware]",
+                re.IGNORECASE,
             ),
             (
                 r"\bNVIDIA\s+(?:Jetson\s+[A-Za-z0-9]+|(?:RTX|GTX|Tesla)\s+\d+[A-Za-z]*)\b|\b(?:Jetson\s+(?:Nano|Xavier|Orin|TX\d)|(?:RTX|GTX)\s+\d{3,4}(?:\s*Ti)?|Tesla\s+[VTPA]\d+|A100|H100)\b",
                 "[TO BE FILLED: hardware]",
+                re.IGNORECASE,
             ),
             # Dataset splits & counts not present in input
             (
                 r"\b\d{1,2}/\d{1,2}/\d{1,2}\s+(?:train/validation/test|train/val/test|split)\b",
                 "[TO BE FILLED: dataset split]",
+                re.IGNORECASE,
             ),
             (
                 r"\b\d[\d,]*\s*(?:images|samples|classes|instances)\b",
                 "[TO BE FILLED: dataset size]",
+                re.IGNORECASE,
+            ),
+            # Software/library version strings (e.g. Python 3.10, TensorFlow 2.12, TensorFlow 2.x)
+            (
+                r"\b([A-Za-z][A-Za-z0-9+#._-]{1,24})\s+(?:v?\d+\.\d+(?:\.\d+)?|v?\d+\.x)\b",
+                _version_repl,
+                re.IGNORECASE,
+            ),
+            # Explicit PDF parser libraries & unlisted infrastructure/ML tools
+            (
+                r"\b(?:PyMuPDF|fitz|PyPDF2|pypdf|pdfplumber|pdfminer|Tesseract)\b",
+                "a PDF parser",
+                re.IGNORECASE,
+            ),
+            (
+                r"\b(?:Docker|Kubernetes|Podman|Redis|PostgreSQL|MySQL|SQLite|MongoDB|Nginx|Gunicorn|Uvicorn|ChromaDB|Pinecone|Weaviate|Milvus|Qdrant|Streamlit|Gradio|Flask|Django|Celery|Kafka|Raspbian|TensorRT|ONNX|PyTorch|Keras|scikit-learn|SciPy|Pandas|NumPy|HuggingFace|MLflow)\b",
+                "[TO BE FILLED: tool]",
+                re.IGNORECASE,
+            ),
+            # Named model variants & generic hyphenated model identifiers (quoted or unquoted)
+            (
+                r"(?:'|\")?\b([A-Za-z][A-Za-z0-9]*(?:[-\u2010-\u2012][A-Za-z0-9]+){1,4})\b(?:'|\")?",
+                _hyphen_model_repl,
+                0,
+            ),
+            # Generic CamelCase / mixed-case library/model identifiers not in user input
+            (
+                r"\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b",
+                _camelcase_tool_repl,
+                0,
             ),
         ]
 
@@ -665,10 +835,36 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             r"\bsuperior\s+(?:accuracy|performance|results)\b",
         ]
 
+        def _strip_stray_numbers(text: str) -> str:
+            """Replace ungrounded standalone Arabic numbers outside citations, Fig/Table refs, years, and dimensions."""
+            protected: List[Tuple[int, int]] = []
+            for p_pat in (
+                r"\[[^\]]+\]",
+                r"(?:Fig\.|Figure|Table|Section)\s*\d+\b",
+                r"\b(?:19|20)\d{2}\b",
+                r"\b\d+\s*[x×]\s*\d+\b",
+            ):
+                for pm in re.finditer(p_pat, text, re.IGNORECASE):
+                    protected.append((pm.start(), pm.end()))
+
+            def _is_protected(s: int, e: int) -> bool:
+                return any(ps <= s and e <= pe for ps, pe in protected)
+
+            def _num_sub(m: re.Match) -> str:
+                if _is_protected(m.start(), m.end()):
+                    return m.group(0)
+                tok = m.group(0)
+                if _is_grounded(tok):
+                    return tok
+                return "[TO BE FILLED: value]"
+
+            return re.sub(r"(?<![A-Za-z0-9_.\-])\d+(?:\.\d+)?(?![A-Za-z0-9_.\-])", _num_sub, text)
+
         def _ground_text(text: str) -> str:
             out = text
-            for pattern, repl in rules:
-                out = _replace_if_ungrounded(out, pattern, repl)
+            for pattern, repl, fl in rules:
+                out = _replace_if_ungrounded(out, pattern, repl, flags=fl)
+            out = _strip_stray_numbers(out)
             if not has_results:
                 for comp_pat in comparative_patterns:
                     out = re.sub(
@@ -677,7 +873,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                         out,
                         flags=re.IGNORECASE,
                     )
-            return out
+            return _clean_sentence_readability(out)
 
         clean_abstract = _ground_text(writer_output.abstract)
         if not has_results and "[TO BE FILLED:" not in clean_abstract:
@@ -710,6 +906,31 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             abstract=clean_abstract,
             index_terms=writer_output.index_terms,
         )
+
+
+def _clean_sentence_readability(text: str) -> str:
+    """Normalize punctuation/whitespace and ensure no empty or conjunction-dangling sentences."""
+    out = re.sub(r"[ \t]{2,}", " ", text).strip()
+    out = re.sub(r"\s+([.,;:!?])", r"\1", out)
+    out = re.sub(r"[,;]\s*\.", ".", out)
+    out = re.sub(r"\.\s*\.", ".", out)
+
+    raw_sentences = re.split(r"(?<=[.!?])\s+", out)
+    kept: List[str] = []
+    for sent in raw_sentences:
+        s = sent.strip()
+        if not s or re.fullmatch(r"[.,;:!?\s]+", s):
+            continue
+        # Remove leading comma or dangling conjunction + comma left by stripped clauses
+        s = re.sub(r"^(?:(?:And|But|Or|Nor|Yet|So)[,;]\s*|,\s*)", "", s)
+        # Drop sentence that collapsed to just a bare conjunction
+        if re.fullmatch(r"(?:And|But|Or|Nor|Yet|So)\.?", s, re.IGNORECASE):
+            continue
+        if s and s[0].islower():
+            s = s[0].upper() + s[1:]
+        kept.append(s)
+
+    return " ".join(kept)
 
 
 _CITATION_EXPR_RE = re.compile(

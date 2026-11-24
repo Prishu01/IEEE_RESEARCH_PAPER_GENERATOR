@@ -1177,3 +1177,161 @@ def test_literature_agent_populates_abstract_and_writer_prompt_includes_it():
     lit_out = LiteratureOutput(papers=[arxiv_refs[0].model_copy(update={"ref_number": 1})], query_used=["plant"])
     prompt = WriterAgent()._build_prompt(inp, plan, lit_out)
     assert "Quantized leaf classifier running offline on edge CPUs." in prompt
+
+
+# ── Grounding v2 Commit 1: Design params, unlisted tools, versions & preservation ─
+
+def test_user_details_preserved_untouched():
+    """Everything the user typed (technologies, cosine similarity, top-k, dataset, chunking, embeddings) survives."""
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan
+
+    dataset_desc = "Official university documents (admission brochure, academic regulations, course handbooks) in PDF format"
+    inp = ResearchPaperInput(
+        title="Retrieval-Augmented Generation Chatbot for University Student Queries",
+        problem_statement="Students struggle to query institutional PDFs while chatbots hallucinate.",
+        description="A RAG chatbot grounded solely in official PDFs.",
+        technologies=["Python", "LangChain", "FAISS", "Sentence Transformers", "FastAPI", "React"],
+        dataset=dataset_desc,
+        methodology=(
+            "Documents are split into overlapping chunks, embedded with Sentence Transformers, "
+            "and indexed in FAISS for cosine similarity top-k retrieval."
+        ),
+        results=None,
+    )
+    plan = PlannerOutput(
+        sections=[
+            IEEESectionPlan(section_name="I. Introduction", guidance="Intro"),
+            IEEESectionPlan(section_name="II. Related Work", guidance="Related"),
+            IEEESectionPlan(section_name="III. Methodology", guidance="Methods"),
+            IEEESectionPlan(section_name="IV. Implementation", guidance="Impl"),
+            IEEESectionPlan(section_name="V. Results and Discussion", guidance="Results", placeholder=True),
+            IEEESectionPlan(section_name="VI. Conclusion", guidance="Conc"),
+        ],
+        search_queries=["rag"],
+        index_terms=["RAG", "FAISS"],
+        missing_info_flags=[],
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="RAG Paper", authors=["A. One"], year=2024, source_api="arxiv")],
+        query_used=["rag"],
+    )
+
+    llm_json = json.dumps({
+        "abstract": (
+            f"We present a RAG chatbot over {dataset_desc} using FAISS, LangChain, "
+            "Sentence Transformers, FastAPI, and React. Evaluation is [TO BE FILLED: evaluation metrics]."
+        ),
+        "index_terms": ["RAG"],
+        "sections": [
+            {"section_name": "I. Introduction", "content": "Uses chunking and embeddings [1].", "is_placeholder": False},
+            {"section_name": "II. Related Work", "content": "Builds on prior retrieval work [1].", "is_placeholder": False},
+            {
+                "section_name": "III. Methodology",
+                "content": (
+                    "As shown in Fig. 1, PDFs undergo chunking and are embedded with Sentence Transformers, "
+                    "stored in FAISS, and queried via top-k cosine similarity retrieval."
+                ),
+                "is_placeholder": False,
+            },
+            {
+                "section_name": "IV. Implementation",
+                "content": "The stack integrates Python, LangChain, FAISS, Sentence Transformers, FastAPI, and React.",
+                "is_placeholder": False,
+            },
+            {"section_name": "V. Results and Discussion", "content": "Metrics are [TO BE FILLED: accuracy].", "is_placeholder": True},
+            {"section_name": "VI. Conclusion", "content": "The system integrates FAISS and LangChain.", "is_placeholder": False},
+        ],
+    })
+
+    with patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock, return_value=llm_json):
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    combined = out.abstract + " " + " ".join(s.content for s in out.sections)
+    for expected in (
+        "FAISS",
+        "LangChain",
+        "Sentence Transformers",
+        "FastAPI",
+        "React",
+        "cosine similarity",
+        "top-k",
+        "embeddings",
+        "chunking",
+        dataset_desc,
+    ):
+        assert expected in combined, f"Expected user phrase missing: {expected}"
+
+
+def test_writer_strips_design_params_unlisted_tools_and_versions():
+    """Chunk sizes, top-k=5, 768-dim, all-MiniLM-L6-v2, PyMuPDF, Docker, Python 3.10, flat index, and 50 students are stripped cleanly."""
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan
+
+    inp = ResearchPaperInput(
+        title="Retrieval-Augmented Generation Chatbot",
+        problem_statement="Students struggle to query scattered institutional PDF documents.",
+        description="A RAG chatbot answering queries from official university PDFs.",
+        technologies=["Python", "LangChain", "FAISS", "Sentence Transformers", "FastAPI", "React"],
+        dataset="Official university documents in PDF format",
+        methodology="PDFs are parsed, chunked, embedded with Sentence Transformers, and retrieved with FAISS cosine similarity.",
+        results=None,
+    )
+    plan = PlannerOutput(
+        sections=[
+            IEEESectionPlan(section_name="I. Introduction", guidance="Intro"),
+            IEEESectionPlan(section_name="II. Related Work", guidance="Related"),
+            IEEESectionPlan(section_name="III. Methodology", guidance="Methods"),
+            IEEESectionPlan(section_name="IV. Implementation", guidance="Impl"),
+            IEEESectionPlan(section_name="V. Results and Discussion", guidance="Results", placeholder=True),
+            IEEESectionPlan(section_name="VI. Conclusion", guidance="Conc"),
+        ],
+        search_queries=["rag"],
+        index_terms=["RAG"],
+        missing_info_flags=[],
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="RAG", authors=["A"], year=2024, source_api="arxiv")],
+        query_used=["rag"],
+    )
+
+    llm_json = json.dumps({
+        "abstract": "Presents a RAG chatbot over PDFs. Evaluation is [TO BE FILLED: latency].",
+        "index_terms": ["RAG"],
+        "sections": [
+            {"section_name": "I. Introduction", "content": "Uses Sentence Transformers [1].", "is_placeholder": False},
+            {"section_name": "II. Related Work", "content": "See prior work [1].", "is_placeholder": False},
+            {
+                "section_name": "III. Methodology",
+                "content": (
+                    "As shown in Fig. 1, PDFs are segmented into 500-character chunks with a 50-character overlap, "
+                    "producing 768-dimensional embeddings, and the top-k (k=5) neighbors are fetched."
+                ),
+                "is_placeholder": False,
+            },
+            {
+                "section_name": "IV. Implementation",
+                "content": (
+                    "Built with Python 3.10, PyMuPDF, and 'all-MiniLM-L6-v2', stored in a flat index, "
+                    "and containerized with Docker."
+                ),
+                "is_placeholder": False,
+            },
+            {
+                "section_name": "V. Results and Discussion",
+                "content": "Future user study with 50 students is [TO BE FILLED: precision].",
+                "is_placeholder": True,
+            },
+            {"section_name": "VI. Conclusion", "content": "System architecture described.", "is_placeholder": False},
+        ],
+    })
+
+    with patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock, return_value=llm_json):
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    combined = out.abstract + " " + " ".join(s.content for s in out.sections)
+    for banned in ("500-character", "50-character", "768", "k=5", "PyMuPDF", "all-MiniLM-L6-v2", "3.10", "flat index", "Docker", "50 students"):
+        assert banned not in combined, f"Banned parameter survived: {banned}"
+
+    # Python tool name preserved without invented 3.10 version, and chunk phrasing stays readable
+    assert "Python" in combined
+    assert "chunks of [TO BE FILLED: chunk size]" in combined
+    assert "vector index" in combined
