@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 # If portable Graphviz exists in .venv, ensure it is in PATH
 _LOCAL_DOT_BIN = (
-    Path(__file__).resolve().parents[3]
+    Path(__file__).resolve().parents[2]
     / ".venv"
     / "graphviz"
     / "Graphviz-12.2.1-win64"

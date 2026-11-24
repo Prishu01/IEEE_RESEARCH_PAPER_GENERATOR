@@ -327,7 +327,7 @@ class FormatterAgent(BaseAgent):
         # ── Body Sections ──
         section_idx = 0
         for sec in sections:
-            if sec.section_name.lower() in ("title", "abstract", "index terms"):
+            if sec.section_name.lower() in ("title", "abstract", "index terms", "references"):
                 continue
             heading_text = format_ieee_section_heading(sec.section_name, section_idx)
             section_idx += 1

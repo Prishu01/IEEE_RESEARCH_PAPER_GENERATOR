@@ -141,8 +141,15 @@ class WriterAgent(BaseAgent):
                 f"{', '.join(still_missing)}. Please retry generation."
             )
 
+        # Drop meta-sections (Title, Abstract, Index Terms, References) so they don't
+        # duplicate exported document blocks or trigger false placeholder warnings.
+        body_sections = [
+            s for s in sections
+            if _norm_section_key(s.section_name) not in _META_SECTION_NAMES
+        ]
+
         output = WriterOutput(
-            sections=sections,
+            sections=body_sections,
             abstract=data.get("abstract", ""),
             index_terms=data.get("index_terms", plan.index_terms),
         )
@@ -622,10 +629,14 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 r"(?:(?:\b(?:sub|under|below)[-\u2010-\u2012\u2212\s]*)|~)?\b\d+(?:\.\d+)?\s*(?:ms|msec|milliseconds?)\b",
                 "[TO BE FILLED: latency]",
             ),
-            # Epochs
+            # Epochs & batch size
             (
                 r"\b\d+\s+epochs?\b",
                 "[TO BE FILLED: epochs]",
+            ),
+            (
+                r"\bbatch\s+size(?:\s+of)?\s*(?:is|=|:)?\s*\d+\b",
+                "batch size [TO BE FILLED: batch size]",
             ),
             # Hardware models with invented version/series numbers
             (

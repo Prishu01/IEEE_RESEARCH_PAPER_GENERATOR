@@ -169,7 +169,7 @@ def export_docx(
     # ── Sections ─────────────────────────────────────────────────────────────
     section_idx = 0
     for sec in sections:
-        if sec.section_name.lower() in ("title", "abstract", "index terms"):
+        if sec.section_name.lower() in ("title", "abstract", "index terms", "references"):
             continue
 
         # Heading (e.g. III. METHODOLOGY) with deduplicated Roman numeral
@@ -333,7 +333,7 @@ def export_latex(
         shutil.copyfile(str(fig_image_file), str(target_fig_path))
 
     for sec in sections:
-        if sec.section_name.lower() in ("title", "abstract", "index terms"):
+        if sec.section_name.lower() in ("title", "abstract", "index terms", "references"):
             continue
 
         sec_title = strip_roman_prefix(sec.section_name)

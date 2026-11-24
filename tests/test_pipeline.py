@@ -719,8 +719,8 @@ def test_writer_grounding_replaces_invented_metrics_when_results_blank():
             {
                 "section_name": "III. Methodology",
                 "content": (
-                    "Images resized to 224x224 with 15% brightness scaling are trained with learning rate 1e-4 "
-                    "for 25 epochs on 38 classes in Fig. 1."
+                    "Images resized to 224x224 with 15% brightness scaling are trained with learning rate 1e-4, "
+                    "batch size of 32, for 25 epochs on 38 classes in Fig. 1."
                 ),
                 "is_placeholder": False,
             },
@@ -730,6 +730,7 @@ def test_writer_grounding_replaces_invented_metrics_when_results_blank():
                 "is_placeholder": False,
             },
             {"section_name": "VI. Conclusion", "content": "A compact architecture was presented.", "is_placeholder": False},
+            {"section_name": "References", "content": "References are pending.", "is_placeholder": True},
         ],
     })
 
@@ -737,12 +738,16 @@ def test_writer_grounding_replaces_invented_metrics_when_results_blank():
         m_chat.return_value = fabricated_llm_json
         out = asyncio.run(WriterAgent().run(inp, plan, lit))
 
+    # Meta section 'References' was stripped from body sections
+    assert all(s.section_name.lower() != "references" for s in out.sections)
+
     combined = out.abstract + " " + " ".join(s.content for s in out.sections)
     for forbidden in (
         "94.3",
         "3.2 MB",
         "90 ms",
         "25 epochs",
+        "batch size of 32",
         "1e-4",
         "Raspberry Pi 4",
         "0.93",
