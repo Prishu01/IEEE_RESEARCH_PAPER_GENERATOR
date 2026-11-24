@@ -689,6 +689,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                     if not is_token_grounded("effective", allowed_norm, allowed_compact):
                         s = re.sub(r"\beffective\b", "intended", s, flags=re.IGNORECASE)
                     if not is_token_grounded("accurate", allowed_norm, allowed_compact):
+                        s = re.sub(r"\baccurate\s+and\s+", "", s, flags=re.IGNORECASE)
                         s = re.sub(r"\baccurate\s*,?\s*", "", s, flags=re.IGNORECASE)
 
             # 5. Uncited Related Work claims guard
@@ -778,8 +779,8 @@ def _clean_sentence_readability(text: str) -> str:
         s = sent.strip()
         if not s or re.fullmatch(r"[.,;:!?\s]+", s):
             continue
-        # Remove leading comma or dangling conjunction + comma left by stripped clauses
-        s = re.sub(r"^(?:(?:And|But|Or|Nor|Yet|So)[,;]\s*|,\s*)", "", s)
+        # Remove leading comma or dangling conjunction left by stripped clauses
+        s = re.sub(r"^(?:(?:And|But|Or|Nor|Yet|So)(?:[,;]\s*|\s+)|,\s*)", "", s)
         # Drop sentence that collapsed to just a bare conjunction
         if re.fullmatch(r"(?:And|But|Or|Nor|Yet|So)\.?", s, re.IGNORECASE):
             continue

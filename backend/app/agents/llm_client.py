@@ -109,8 +109,8 @@ async def _with_retry(fn, *args, retries: int = 3, base_delay: float = 5.0):
 # ── Google Gemini ─────────────────────────────────────────────────────────────
 
 # Correct, current free-tier model names (gemini-3.8-flash does NOT exist)
-# Fastest available model confirmed from ListModels API
-_GEMINI_DEFAULT = "gemini-2.5-flash-lite"
+# Fastest available model confirmed from API guidance
+_GEMINI_DEFAULT = "gemini-3.5-flash-lite"
 
 # Known completion token caps for legacy models that reject 8192
 _MODEL_MAX_TOKENS_CAP = {

@@ -46,7 +46,7 @@ CITATION_EXPR_RE = re.compile(
 
 NON_TOOL_CAMELCASE: Set[str] = {
     "arxiv", "github", "gitlab", "ieee", "ieeetran", "latex", "bibtex",
-    "javascript", "typescript", "postscript", "chatgpt",
+    "javascript", "typescript", "postscript", "chatgpt", "dataframe", "dataframes",
 }
 
 SAFE_HYPHEN_SEGMENTS: Set[str] = {
@@ -81,6 +81,7 @@ OUTCOME_CLAIM_PATTERNS: Tuple[str, ...] = (
 _UNIVERSAL_ACRONYMS: Set[str] = {
     "IEEE", "FIG", "EQ", "API", "APIS", "REST", "JSON", "HTTP", "HTTPS", "URL",
     "URLS", "URI", "DOI", "PDF", "PDFS", "CSV", "XML", "HTML", "CSS", "SQL",
+    "GET", "POST", "PUT", "DELETE", "PATCH",
     "AI", "ML", "DL", "NLP", "CV", "IOT", "IIOT", "LLM", "LLMS", "RAG",
     "CNN", "CNNS", "RNN", "RNNS", "LSTM", "LSTMS", "GRU", "GAN", "GANS",
     "CPU", "CPUS", "GPU", "GPUS", "RAM", "ROM", "OS", "UI", "UX", "ID", "IDS",
@@ -796,7 +797,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
     # 4. CamelCase & mixed-case identifiers (e.g. PyMuPDF, FastAPI, MobileNetV3, Simulink, FreeRTOS)
     for m in re.finditer(r"\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b", masked):
         tok = m.group(1)
-        if tok.lower() in NON_TOOL_CAMELCASE:
+        if tok.lower() in NON_TOOL_CAMELCASE or tok.upper() in _UNIVERSAL_ACRONYMS:
             continue
         ph = "a PDF parser" if "pdf" in tok.lower() else "[TO BE FILLED: tool]"
         _add(SpecificItem(
