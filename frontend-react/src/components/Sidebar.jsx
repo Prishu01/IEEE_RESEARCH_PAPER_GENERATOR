@@ -1,10 +1,11 @@
-import { FileText, Plus, BookOpen, Settings, Layers, CheckSquare, BookMarked, Download } from 'lucide-react';
+import { FileText, Plus, Clock, BookOpen, Settings, Layers } from 'lucide-react';
 
 const NAV_ITEMS = [
-  { id: 'generate', label: 'New Paper', icon: Plus, badge: null },
-  { id: 'papers',   label: 'My Papers', icon: BookOpen, badge: null },
-  { id: 'templates', label: 'Templates', icon: Layers, badge: 'Soon' },
-  { id: 'settings', label: 'Settings', icon: Settings, badge: null },
+  { id: 'generate',  label: 'New Paper', icon: Plus,     badge: null },
+  { id: 'history',   label: 'History',   icon: Clock,    badge: null },
+  { id: 'papers',    label: 'My Papers', icon: BookOpen, badge: null },
+  { id: 'templates', label: 'Templates', icon: Layers,   badge: 'Soon' },
+  { id: 'settings',  label: 'Settings',  icon: Settings, badge: null },
 ];
 
 const IEEE_FEATURES = [

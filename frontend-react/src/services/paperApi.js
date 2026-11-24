@@ -117,6 +117,32 @@ export async function generatePaperStream(payload, onEvent, onError, signal) {
 }
 
 /**
+ * Fetch saved paper history from MongoDB (returns [] when DB is unavailable).
+ * GET /papers/history
+ */
+export async function fetchHistory(limit = 50, signal) {
+  const res = await fetch(`${API_BASE}/history?limit=${limit}`, { signal });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+/**
+ * Delete a paper record by ID.
+ * DELETE /papers/{paper_id}
+ */
+export async function deleteHistoryPaper(paperId) {
+  const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error(`Delete failed (HTTP ${res.status})`);
+  }
+  return res.json();
+}
+
+/**
  * Build the JSON payload from form state.
  * Converts technologies string to array, nullifies empty optional fields.
  */

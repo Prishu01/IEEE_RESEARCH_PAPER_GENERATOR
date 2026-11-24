@@ -8,6 +8,7 @@ import ProgressStepper from './components/ProgressStepper';
 import AgentWorkflow from './components/AgentWorkflow';
 import PaperPreview from './components/PaperPreview';
 import ExportActions from './components/ExportActions';
+import HistoryPage from './components/HistoryPage';
 import PlaceholderPage from './components/PlaceholderPage';
 
 import { generatePaperStream } from './services/paperApi';
@@ -264,17 +265,40 @@ function GeneratePage() {
 
 // ── Root App ──────────────────────────────────────────────────────────────────
 
+function pageFromPathname(pathname) {
+  if (pathname === '/history' || pathname === '/history.html') return 'history';
+  return 'generate';
+}
+
 export default function App() {
-  const [activePage, setActivePage] = useState('generate');
+  const [activePage, setActivePage] = useState(() => pageFromPathname(window.location.pathname));
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActivePage(pageFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigate = useCallback((page) => {
+    setActivePage(page);
+    if (page === 'history' && window.location.pathname !== '/history') {
+      window.history.pushState({}, '', '/history');
+    } else if (page === 'generate' && window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+  }, []);
 
   const renderPage = () => {
     if (activePage === 'generate') return <GeneratePage />;
+    if (activePage === 'history') return <HistoryPage onNewPaper={() => navigate('generate')} />;
     return <PlaceholderPage page={activePage} />;
   };
 
   return (
     <div className="app-shell">
-      <Sidebar activePage={activePage} onNavigate={setActivePage} />
+      <Sidebar activePage={activePage} onNavigate={navigate} />
       <div className="main-area">
         <Header />
         <main className="main-content" id="main-content">

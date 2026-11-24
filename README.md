@@ -87,7 +87,7 @@ User fills Web Form
 | **Literature** | arXiv, Semantic Scholar, CrossRef, OpenAlex | Real citation retrieval |
 | **Document Export** | `python-docx`, IEEEtran LaTeX template | `.docx` + `.tex` output |
 | **Database** | MongoDB via Motor (async) | Paper history — *optional* |
-| **Frontend** | Vanilla HTML / CSS / JavaScript | No build step required |
+| **Frontend** | React 19 + Vite (`frontend-react/`) | Single-page UI with live SSE progress & History |
 | **Async HTTP** | `httpx` | All API calls (non-blocking) |
 | **Config** | `pydantic-settings`, `python-dotenv` | Environment management |
 
@@ -223,36 +223,48 @@ LOG_LEVEL=INFO
 
 ---
 
-### Step 5 — Run the backend
+### Step 5 — Run the application
 
+#### Development mode (React hot reload + FastAPI)
+Run two terminals:
+
+1. **Terminal 1 — FastAPI backend (port 8000):**
 ```powershell
 cd backend
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-The server starts at **http://localhost:8000**
+2. **Terminal 2 — React Vite dev server (port 5173):**
+```powershell
+cd frontend-react
+npm install
+npm run dev
+```
+Open **http://localhost:5173**. Vite proxies `/papers`, `/figures`, `/api`, and `/health` (including SSE streaming and downloads) to `http://127.0.0.1:8000`.
 
-You should see:
+#### Production mode (single FastAPI server)
+1. **Build the React frontend:**
+```powershell
+cd frontend-react
+npm install
+npm run build
 ```
-INFO  | main | Frontend served from: ...\frontend
-INFO  | main | Application startup complete.
+
+2. **Start FastAPI (serves `frontend-react/dist` at `/` and `/history`):**
+```powershell
+cd backend
+uvicorn main:app --host 0.0.0.0 --port 8000
 ```
+
+Open **http://localhost:8000**.
 
 > If MongoDB is not running, you'll see a warning — this is safe to ignore. All paper generation features work without it.
 
 ---
 
-### Step 6 — Open the frontend
+### Step 6 — Generate & Export
 
-The frontend is **automatically served** by the FastAPI backend.
-
-Open your browser and go to:
-
-```
-http://localhost:8000
-```
-
-That's it. No separate frontend server needed.
+Open either **http://localhost:5173** (dev) or **http://localhost:8000** (prod) in your browser.
 
 ---
 
@@ -284,7 +296,8 @@ That's it. No separate frontend server needed.
 | `GET` | `/papers/history` | List previously generated papers |
 | `GET` | `/papers/{id}` | Fetch a single paper record |
 | `GET` | `/papers/download/{id}/docx` | Download generated DOCX |
-| `GET` | `/papers/download/{id}/latex` | Download generated LaTeX |
+| `GET` | `/papers/download/{id}/latex` | Download generated LaTeX (.zip with figures/) |
+| `GET` | `/papers/download/{id}/pdf` | Download generated PDF |
 | `DELETE` | `/papers/{id}` | Delete a history record |
 | `GET` | `/docs` | Interactive Swagger UI |
 

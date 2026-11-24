@@ -471,3 +471,43 @@ def test_formatter_pdf_embeds_figure(tmp_path):
     raw_with = pdf_with.read_bytes()
     assert b"/Subtype /Image" not in raw_without
     assert b"/Subtype /Image" in raw_with
+
+
+# ── Phase 4: FastAPI SPA serving, 404 isolation, and History fallback ─────────
+
+def test_spa_serving_and_api_404_isolation():
+    """GET / and /history serve React index.html; unknown API/figure/health paths return 404."""
+    from fastapi.testclient import TestClient
+    import main
+
+    client = TestClient(main.app)
+
+    r_root = client.get("/")
+    assert r_root.status_code == 200
+    assert "text/html" in r_root.headers.get("content-type", "")
+
+    r_hist = client.get("/history")
+    assert r_hist.status_code == 200
+    assert "text/html" in r_hist.headers.get("content-type", "")
+
+    for unknown in (
+        "/papers/does-not-exist/xyz",
+        "/figures/nonexistent.png",
+        "/api/unknown",
+        "/health/unknown",
+    ):
+        resp = client.get(unknown)
+        assert resp.status_code == 404, f"Expected 404 for {unknown}, got {resp.status_code}"
+        assert "text/html" not in resp.headers.get("content-type", "")
+
+
+def test_history_endpoint_without_mongodb():
+    """GET /papers/history works gracefully when MongoDB is unavailable."""
+    from fastapi.testclient import TestClient
+    import main
+
+    with patch("app.services.history_service.get_db", return_value=None):
+        client = TestClient(main.app)
+        resp = client.get("/papers/history")
+        assert resp.status_code == 200
+        assert resp.json() == {"papers": [], "count": 0}
