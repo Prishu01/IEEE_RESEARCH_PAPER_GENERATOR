@@ -16,7 +16,10 @@ from app.agents.grounding import (
     OUTCOME_CLAIM_PATTERNS as _OUTCOME_CLAIM_PATTERNS,
     build_sentence_citation_allowlist,
     extract_concrete_specifics,
+    find_missing_facts,
     is_specific_allowed,
+    normalize_unicode_text,
+    reference_author_surnames,
 )
 from app.agents.writer_agent import (
     _norm_for_grounding,
@@ -82,6 +85,7 @@ class ReviewerAgent(BaseAgent):
         warnings += self._check_uncited_related_work_claims(writer_output)
         warnings += self._check_internal_consistency(writer_output)
         warnings += self._check_ungrounded_claims(writer_output, input_data, literature=literature)
+        warnings += self._check_fact_sheet_coverage(writer_output, input_data)
 
         has_errors = any(w.severity == "error" for w in warnings)
         passed = not has_errors
@@ -325,6 +329,7 @@ class ReviewerAgent(BaseAgent):
             return []
 
         allowed_norm, allowed_compact = build_user_allowlist(input_data)
+        ref_surnames = reference_author_surnames(literature)
         results_norm = _norm_for_grounding(input_data.results or "")
         has_results = bool(results_norm)
 
@@ -368,6 +373,7 @@ class ReviewerAgent(BaseAgent):
                     continue
 
                 cited_norm, cited_compact = build_sentence_citation_allowlist(sent, literature)
+                sent_norm_u = normalize_unicode_text(sent)
 
                 def _is_grounded_in_sent(tok: str) -> bool:
                     return is_token_grounded(tok, allowed_norm, allowed_compact) or (
@@ -375,12 +381,19 @@ class ReviewerAgent(BaseAgent):
                     )
 
                 # 1. Primary domain-independent allow-list extraction
-                for item in extract_concrete_specifics(sent):
-                    if not is_specific_allowed(item, allowed_norm, allowed_compact, cited_norm, cited_compact):
+                for item in extract_concrete_specifics(sent_norm_u):
+                    if not is_specific_allowed(
+                        item,
+                        allowed_norm,
+                        allowed_compact,
+                        cited_norm,
+                        cited_compact,
+                        reference_surnames=ref_surnames,
+                    ):
                         _add_error(item.reason, item.text, sent)
 
                 # 2. Backup blocklist & legacy phrasing patterns
-                scan_s = re.sub(r"\[TO BE FILLED:[^\]]*\]", " ", sent, flags=re.IGNORECASE)
+                scan_s = re.sub(r"\[TO BE FILLED:[^\]]*\]", " ", sent_norm_u, flags=re.IGNORECASE)
                 for pat, fl, reason in backup_checks:
                     for m in re.finditer(pat, scan_s, fl):
                         tok = m.group(0).strip()
@@ -408,6 +421,25 @@ class ReviewerAgent(BaseAgent):
                             _add_error("Unsupported accuracy/effectiveness claim when Results is blank", am.group(0).strip(), sent)
 
         return warnings
+
+    def _check_fact_sheet_coverage(
+        self,
+        writer: WriterOutput,
+        input_data: Optional[ResearchPaperInput],
+    ) -> List[ReviewWarning]:
+        """Warn when any user-supplied technology, dataset, or stated metric never appears in the draft."""
+        if input_data is None:
+            return []
+        combined = writer.abstract + " " + " ".join(s.content for s in writer.sections)
+        missing = find_missing_facts(combined, input_data)
+        if not missing:
+            return []
+        return [
+            ReviewWarning(
+                severity="warning",
+                message=f"Fact-sheet coverage: user-provided item(s) missing from draft: {', '.join(missing)}.",
+            )
+        ]
 
     # ── helpers ────────────────────────────────────────────────────────────────
 

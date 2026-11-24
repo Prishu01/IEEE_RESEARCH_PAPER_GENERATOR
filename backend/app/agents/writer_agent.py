@@ -28,7 +28,10 @@ from app.agents.grounding import (
     is_hyphenated_model_id as _is_hyphenated_model_id,
     is_specific_allowed,
     is_token_grounded,
+    merge_adjacent_placeholders,
     norm_for_grounding as _norm_for_grounding,
+    normalize_unicode_text,
+    reference_author_surnames,
     sentence_has_uncited_rw_claim as _sentence_has_uncited_rw_claim,
     split_sentences as _split_sentences,
 )
@@ -537,6 +540,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
         """
         self.last_grounding_changes: List[Tuple[str, str]] = []
         allowed_norm, allowed_compact = build_user_allowlist(input_data)
+        ref_surnames = reference_author_surnames(literature)
         results_norm = _norm_for_grounding(input_data.results or "")
         has_results = bool(results_norm)
 
@@ -583,7 +587,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 lambda _t, m: (
                     m.group(0)
                     if m.group(1).lower() in _VERSION_STOPWORDS
-                    else (m.group(1) if is_token_grounded(m.group(1), allowed_norm, allowed_compact) else "[TO BE FILLED: tool]")
+                    else (m.group(1) if is_token_grounded(m.group(1), allowed_norm, allowed_compact) else "[TO BE FILLED: tool name]")
                 ),
                 re.IGNORECASE,
             ),
@@ -595,7 +599,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             ),
             (
                 r"\b(?:Docker|Kubernetes|Podman|Redis|PostgreSQL|MySQL|SQLite|MongoDB|Nginx|Gunicorn|Uvicorn|ChromaDB|Pinecone|Weaviate|Milvus|Qdrant|Streamlit|Gradio|Flask|Django|Celery|Kafka|Raspbian|TensorRT|ONNX|PyTorch|Keras|scikit-learn|SciPy|Pandas|NumPy|HuggingFace|MLflow)\b",
-                "[TO BE FILLED: tool]",
+                "[TO BE FILLED: tool name]",
                 re.IGNORECASE,
             ),
         ]
@@ -617,7 +621,14 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 return sent
             out_sent = sent
             for item in reversed(specifics):
-                if is_specific_allowed(item, allowed_norm, allowed_compact, cited_norm, cited_compact):
+                if is_specific_allowed(
+                    item,
+                    allowed_norm,
+                    allowed_compact,
+                    cited_norm,
+                    cited_compact,
+                    reference_surnames=ref_surnames,
+                ):
                     continue
                 out_sent = out_sent[:item.start] + item.placeholder + out_sent[item.end:]
             # Unwrap quotes left directly around replaced identifiers like '[TO BE FILLED: model name]'
@@ -632,7 +643,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                     bool(cited_norm) and is_token_grounded(tok, cited_norm, cited_compact)
                 )
 
-            s = orig_sent
+            s = normalize_unicode_text(orig_sent)
             # 1. Phrasing-preserving & backup blocklist rules
             for pattern, repl, fl in phrasing_and_backup_rules:
                 def _sub(m: re.Match) -> str:
@@ -705,8 +716,8 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                     self.last_grounding_changes.append((orig_sent, "[REMOVED: uncited Related Work claim]"))
                     return None
 
-            # Collapse consecutive identical placeholders (e.g. from multi-word unlisted tools)
-            s = re.sub(r"(\[TO BE FILLED: [^\]]+\])(?:\s+\1)+", r"\1", s)
+            # Merge runs of adjacent placeholders cleanly
+            s = merge_adjacent_placeholders(s)
             cleaned = _clean_sentence_readability(s)
             if not cleaned:
                 self.last_grounding_changes.append((orig_sent, "[REMOVED]"))

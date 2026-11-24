@@ -36,6 +36,31 @@ GROUNDING_CHAR_TRANS = str.maketrans({
     "\u202f": " ",
 })
 
+def normalize_unicode_text(text: str) -> str:
+    """
+    Map Unicode hyphen/minus variants (U+2010, U+2011, U+2012, U+2013, U+2212) to "-"
+    and narrow/non-breaking spaces to " ". The mapping is 1:1 per character, so
+    string offsets are preserved.
+    """
+    return (text or "").translate(GROUNDING_CHAR_TRANS)
+
+
+# Evaluation-metric vocabulary that must never be treated as a model/tool identifier
+_METRIC_TERM_RE = re.compile(
+    r"^(?:F1(?:[-\s]?scores?)?|F[-\s]?measures?|F[-\s]?scores?|F[-\s]?beta|"
+    r"R[-\s]?squared|R2|R\^2|adjusted[-\s]R[-\s]?squared|"
+    r"top[-\s]?\d{1,2}(?:[-\s]accuracy)?|mAP(?:@[\d.:]+)?|mAP\d{0,2}|"
+    r"precision|recall|accuracy|AUC|ROC[-\s]?AUC|AUROC|AUPRC|IoU|mIoU|"
+    r"BLEU(?:[-\s]?\d)?|ROUGE(?:[-\s]?[L12])?|RMSE|MAE|MSE|MAPE|PSNR|SSIM)$",
+    re.IGNORECASE,
+)
+
+
+def is_metric_term(token: str) -> bool:
+    """True for evaluation-metric words such as F1-score, F-measure, R-squared, top-1, mAP."""
+    return bool(_METRIC_TERM_RE.match(normalize_unicode_text(token).strip(" .,;:()")))
+
+
 SENTENCE_SPLIT_RE = re.compile(
     r"(?<!Fig\.)(?<!et al\.)(?<!Prof\.)(?<!Dr\.)(?<!vs\.)(?<!e\.g\.)(?<!i\.e\.)(?<=[.!?])\s+"
 )
@@ -357,6 +382,8 @@ def sentence_has_uncited_rw_claim(sentence: str) -> bool:
 
 def is_hyphenated_model_id(token: str) -> bool:
     """Detect hyphenated model/protocol/dataset IDs like all-MiniLM-L6-v2, MobileNetV3-small, NSL-KDD, MIT-BIH."""
+    if is_metric_term(token):
+        return False
     norm = norm_for_grounding(token)
     parts = [p for p in norm.split("-") if p]
     if len(parts) < 2:
@@ -580,7 +607,7 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
         re.IGNORECASE,
         "domain_count",
         "Ungrounded configuration count not in user input",
-        "[TO BE FILLED: parameter]",
+        "[TO BE FILLED: parameter value]",
     ),
     # Train/val/test split ratios
     (
@@ -603,7 +630,7 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
         0,
         "scientific_number",
         "Ungrounded scientific notation value not in user input",
-        "[TO BE FILLED: parameter]",
+        "[TO BE FILLED: parameter value]",
     ),
     # Epochs & batch size
     (
@@ -626,7 +653,7 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
         re.IGNORECASE,
         "metric_value",
         "Ungrounded evaluation metric value not in user input",
-        "[TO BE FILLED: evaluation metric]",
+        "[TO BE FILLED: metric value]",
     ),
     # Percentages (with optional qualifiers)
     (
@@ -634,7 +661,7 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
         re.IGNORECASE,
         "percentage",
         "Ungrounded percentage not in user input",
-        "[TO BE FILLED: metric]",
+        "[TO BE FILLED: metric value]",
     ),
     # Storage & data sizes / bitrates
     (
@@ -642,7 +669,7 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
         0,
         "size_metric",
         "Ungrounded size or bitrate metric not in user input",
-        "[TO BE FILLED: size metric]",
+        "[TO BE FILLED: size value]",
     ),
     # Sub-ms / ms latency
     (
@@ -650,7 +677,7 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
         re.IGNORECASE,
         "latency_metric",
         "Ungrounded latency metric not in user input",
-        "[TO BE FILLED: latency]",
+        "[TO BE FILLED: latency value]",
     ),
     # Engineering, power, frequency, telemetry, biomedical, robotics units (domain-independent)
     (
@@ -658,14 +685,14 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
         0,
         "domain_unit",
         "Ungrounded engineering or physical quantity not in user input",
-        "[TO BE FILLED: parameter]",
+        "[TO BE FILLED: parameter value]",
     ),
     (
         r"\b\d+(?:\.\d+)?\s*°[CF]?",
         0,
         "domain_unit",
         "Ungrounded angle or temperature measurement not in user input",
-        "[TO BE FILLED: parameter]",
+        "[TO BE FILLED: parameter value]",
     ),
     # Hardware version/series with digits
     (
@@ -673,14 +700,14 @@ _UNIT_AND_PARAM_PATTERNS: Tuple[Tuple[str, int, str, str, str], ...] = (
         re.IGNORECASE,
         "hardware",
         "Ungrounded hardware specification not in user input",
-        "[TO BE FILLED: hardware]",
+        "[TO BE FILLED: hardware specification]",
     ),
     (
         r"\bNVIDIA\s+(?:Jetson\s+[A-Za-z0-9]+|(?:RTX|GTX|Tesla)\s+\d+[A-Za-z]*)\b|\b(?:Jetson\s+(?:Nano|Xavier|Orin|TX\d)|(?:RTX|GTX)\s+\d{3,4}(?:\s*Ti)?|Tesla\s+[VTPA]\d+|A100|H100)\b",
         re.IGNORECASE,
         "hardware",
         "Ungrounded hardware specification not in user input",
-        "[TO BE FILLED: hardware]",
+        "[TO BE FILLED: hardware specification]",
     ),
 )
 
@@ -696,6 +723,73 @@ _CONTEXT_ENTITY_CUES = (
 
 def _overlaps(s: int, e: int, occupied: List[Tuple[int, int]]) -> bool:
     return any(not (e <= os or s >= oe) for os, oe in occupied)
+
+
+# Person-name contexts: "Dorale et al.", "proposed by Lakshay [3]", "Sittalwar [4] proposed"
+_PERSON_NAME_PATTERNS: Tuple[str, ...] = (
+    r"\b([A-Z][a-zA-Z'\-]{1,30})(?=\s+et\s+al\b)",
+    r"\bby\s+([A-Z][a-z][a-zA-Z'\-]{1,30})(?=\s*\[\d)",
+    r"(?:^|[.;]\s+)([A-Z][a-z][a-zA-Z'\-]{1,30})(?=\s*\[\d+\]\s+(?:proposed|presented|introduced|developed|showed|demonstrated|reported|studied|investigated|used|employed|applied|designed|evaluated)\b)",
+)
+
+_UNIT_LABELS: Tuple[Tuple[str, str], ...] = (
+    (r"(?:k|M|G)?Hz\b", "frequency value"),
+    (r"(?:fps|FPS)\b", "frame rate value"),
+    (r"(?:kWh|MWh|Wh|mAh|Ah)\b", "energy capacity value"),
+    (r"(?:kVA|MVA|VA)\b", "apparent power value"),
+    (r"(?:GW|MW|kW|mW|W)\b", "power value"),
+    (r"(?:kV|mV|V)\b", "voltage value"),
+    (r"(?:kA|mA|A)\b", "current value"),
+    (r"dBm?\b", "signal level value"),
+    (r"mmHg\b", "pressure value"),
+    (r"bpm\b", "heart rate value"),
+    (r"(?:RPM|rpm)\b", "rotational speed value"),
+    (r"(?:DoF|DOF)\b", "degrees of freedom"),
+    (r"(?:mm|cm|km)\b", "length value"),
+    (r"(?:kg|mg)\b", "mass value"),
+    (r"(?:sec|seconds?|minutes?|mins?|hours?|hrs?)\b", "duration value"),
+    (r"°", "temperature or angle value"),
+)
+
+
+def _unit_quantity_label(token: str) -> str:
+    unit_part = re.sub(r"^[\d.,\s]+", "", token)
+    for pat, label in _UNIT_LABELS:
+        if re.match(pat, unit_part):
+            return label
+    return "parameter value"
+
+
+_HARDWARE_NOUNS = (
+    "board", "boards", "module", "modules", "microcontroller", "microcontrollers", "mcu",
+    "chip", "chips", "sensor", "sensors", "processor", "processors", "gpu", "gpus", "cpu",
+    "device", "devices", "kit", "camera", "cameras", "radio", "transceiver", "soc",
+    "fpga", "hardware", "accelerometer", "lidar", "scanner", "scanners", "robot", "relay",
+    "inverter", "router", "switch", "switches", "gateway",
+)
+_DATASET_NOUNS = ("dataset", "datasets", "database", "corpus", "benchmark", "benchmarks", "traces", "records")
+_MODEL_NOUNS = ("model", "models", "network", "networks", "architecture", "backbone", "classifier", "encoder", "detector")
+_TOOL_NOUNS = ("library", "libraries", "framework", "package", "toolkit", "tool", "software", "platform", "api", "simulator", "engine")
+
+
+def _contextual_entity_label(text: str, start: int, end: int, default: str) -> str:
+    """Pick a fitting placeholder label from the two words following (or preceding) an entity."""
+    after_words = re.findall(r"[A-Za-z]+", text[end:end + 40].lower())[:2]
+    before = text[max(0, start - 30):start].lower()
+    for w in after_words:
+        if w in _HARDWARE_NOUNS:
+            return "hardware specification"
+        if w in _DATASET_NOUNS:
+            return "dataset name"
+        if w in _MODEL_NOUNS:
+            return "model name"
+        if w in _TOOL_NOUNS:
+            return "tool name"
+    if re.search(r"\b(?:trained|evaluated|tested|benchmarked)\s+on\s+(?:the\s+)?$", before):
+        return "dataset name"
+    if re.search(r"\b(?:deployed|running|runs|executed)\s+on\s+(?:an?\s+|the\s+)?$", before):
+        return "hardware specification"
+    return default
 
 
 def _mask_non_specific_spans(text: str) -> str:
@@ -738,6 +832,8 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
     if not text or not text.strip():
         return []
 
+    # Unicode hyphen/space variants -> ASCII (1:1, offsets preserved)
+    text = normalize_unicode_text(text)
     masked = _mask_non_specific_spans(text)
     items: List[SpecificItem] = []
     occupied: List[Tuple[int, int]] = []
@@ -746,6 +842,21 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
         if not _overlaps(item.start, item.end, occupied):
             occupied.append((item.start, item.end))
             items.append(item)
+
+    # 0. Person names in citation contexts ("Dorale et al.", "proposed by Lakshay [3]")
+    for pat in _PERSON_NAME_PATTERNS:
+        for m in re.finditer(pat, text):
+            tok = m.group(1)
+            if tok.lower() in _GENERIC_PROPER_WORDS or tok.upper() in _UNIVERSAL_ACRONYMS:
+                continue
+            _add(SpecificItem(
+                tok,
+                "person_name",
+                "Author name not matching any user input or listed reference",
+                "[TO BE FILLED: author name]",
+                m.start(1),
+                m.end(1),
+            ))
 
     # 1. Domain units, metrics, parameters, counts, hardware
     for pat, flags, cat, reason, ph in _UNIT_AND_PARAM_PATTERNS:
@@ -756,8 +867,14 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
             actual_ph = ph
             if cat == "percentage":
                 win = text[max(0, m.start() - 35):min(len(text), m.end() + 35)].lower()
-                if any(k in win for k in ("accuracy", "top-1", "top‑1", "precision", "recall")):
-                    actual_ph = "[TO BE FILLED: accuracy]"
+                if any(k in win for k in ("accuracy", "top-1", "precision", "recall")):
+                    actual_ph = "[TO BE FILLED: accuracy value]"
+            elif cat == "metric_value":
+                name_m = re.match(r"\s*(.*?)(?:\s*(?:of|is|=|:)\s*|\s+)\d", tok, re.IGNORECASE)
+                metric_name = name_m.group(1).strip() if name_m else ""
+                actual_ph = f"{metric_name} of [TO BE FILLED: metric value]" if metric_name else ph
+            elif cat == "domain_unit":
+                actual_ph = f"[TO BE FILLED: {_unit_quantity_label(tok)}]"
             _add(SpecificItem(tok, cat, reason, actual_ph, m.start(), m.end()))
 
     # 2. Version strings (e.g. "Python 3.10", "TensorFlow 2.x", "ROS 2.0")
@@ -773,7 +890,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
             m.group(0).strip(),
             "version",
             "Ungrounded software or framework version not in user input",
-            "[TO BE FILLED: tool]",
+            "[TO BE FILLED: tool name and version]",
             m.start(),
             m.end(),
         ))
@@ -789,7 +906,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
                 tok,
                 "hyphen_id",
                 "Ungrounded model, protocol, or dataset identifier not in user input",
-                "[TO BE FILLED: model name]",
+                f"[TO BE FILLED: {_contextual_entity_label(text, m.start(1), m.end(1), 'model or dataset name')}]",
                 m.start(1),
                 m.end(1),
             ))
@@ -797,9 +914,12 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
     # 4. CamelCase & mixed-case identifiers (e.g. PyMuPDF, FastAPI, MobileNetV3, Simulink, FreeRTOS)
     for m in re.finditer(r"\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b", masked):
         tok = m.group(1)
-        if tok.lower() in NON_TOOL_CAMELCASE or tok.upper() in _UNIVERSAL_ACRONYMS:
+        if tok.lower() in NON_TOOL_CAMELCASE or tok.upper() in _UNIVERSAL_ACRONYMS or is_metric_term(tok):
             continue
-        ph = "a PDF parser" if "pdf" in tok.lower() else "[TO BE FILLED: tool]"
+        ph = (
+            "a PDF parser" if "pdf" in tok.lower()
+            else f"[TO BE FILLED: {_contextual_entity_label(text, m.start(1), m.end(1), 'tool name')}]"
+        )
         _add(SpecificItem(
             tok,
             "camelcase_tool",
@@ -812,11 +932,13 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
     # Lowercase-leading camelCase packages (e.g. pahoMQTT, scapyHTTP, scikitLearn)
     for m in re.finditer(r"\b([a-z]{2,}[A-Z][A-Za-z0-9]+)\b", masked):
         tok = m.group(1)
+        if is_metric_term(tok):
+            continue
         _add(SpecificItem(
             tok,
             "camelcase_tool",
             "Unlisted tool or identifier not in user input",
-            "[TO BE FILLED: tool]",
+            "[TO BE FILLED: tool name]",
             m.start(1),
             m.end(1),
         ))
@@ -825,7 +947,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
     for m in re.finditer(r"\b([A-Za-z][A-Za-z0-9]*\d+[A-Za-z0-9]*)\b", masked):
         tok = m.group(1)
         low = tok.lower()
-        if low in {"2d", "3d", "co2", "h2o", "n2o", "v1", "v2", "v3", "f1", "l1", "l2"}:
+        if low in {"2d", "3d", "co2", "h2o", "n2o", "v1", "v2", "v3", "f1", "l1", "l2"} or is_metric_term(tok):
             continue
         letters = re.findall(r"[A-Za-z]", tok)
         has_upper = any(c.isupper() for c in tok)
@@ -835,7 +957,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
                 tok,
                 "alnum_id",
                 "Unlisted model, hardware, or protocol identifier not in user input",
-                "[TO BE FILLED: identifier]",
+                f"[TO BE FILLED: {_contextual_entity_label(text, m.start(1), m.end(1), 'component or model name')}]",
                 m.start(1),
                 m.end(1),
             ))
@@ -843,13 +965,13 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
     # 6. Domain-specific ALL-CAPS acronyms (e.g. MQTT, PSCAD, ARIMA, DICOM, SDN, SNORT, HDFS)
     for m in re.finditer(r"\b([A-Z]{2,}(?:[0-9]+[A-Z]*)?)\b", masked):
         tok = m.group(1)
-        if tok in _UNIVERSAL_ACRONYMS:
+        if tok in _UNIVERSAL_ACRONYMS or is_metric_term(tok):
             continue
         _add(SpecificItem(
             tok,
             "acronym",
             "Unlisted protocol, dataset, or tool acronym not in user input",
-            "[TO BE FILLED: tool]",
+            f"[TO BE FILLED: {_contextual_entity_label(text, m.start(1), m.end(1), 'tool name')}]",
             m.start(1),
             m.end(1),
         ))
@@ -868,7 +990,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
         while len(words) > 1 and words[-1].lower() in _GENERIC_PROPER_WORDS:
             words.pop()
         cleaned_tok = " ".join(words)
-        if not cleaned_tok or _is_generic_proper_phrase(cleaned_tok):
+        if not cleaned_tok or _is_generic_proper_phrase(cleaned_tok) or is_metric_term(cleaned_tok):
             continue
         s_idx = m.start(1)
         e_idx = s_idx + len(cleaned_tok)
@@ -876,7 +998,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
             cleaned_tok,
             "named_entity",
             "Unlisted named tool, framework, or dataset not in user input",
-            "[TO BE FILLED: tool]",
+            f"[TO BE FILLED: {_contextual_entity_label(text, s_idx, e_idx, 'tool name')}]",
             s_idx,
             e_idx,
         ))
@@ -892,7 +1014,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
         tok = m.group(1).strip(".,;:()")
         if len(tok) < 3:
             continue
-        if tok.lower() in _GENERIC_PROPER_WORDS or tok.upper() in _UNIVERSAL_ACRONYMS:
+        if tok.lower() in _GENERIC_PROPER_WORDS or tok.upper() in _UNIVERSAL_ACRONYMS or is_metric_term(tok):
             continue
         # Skip single-word all-caps (already scanned in step 6)
         if tok.isupper():
@@ -905,7 +1027,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
             tok,
             "named_entity",
             "Unlisted named tool, library, framework, or dataset not in user input",
-            "[TO BE FILLED: tool]",
+            f"[TO BE FILLED: {_contextual_entity_label(text, m.start(1), m.end(1), 'tool name')}]",
             m.start(1),
             m.end(1),
         ))
@@ -926,7 +1048,7 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
             tok,
             "number",
             "Ungrounded standalone numeric value not in user input",
-            "[TO BE FILLED: value]",
+            "[TO BE FILLED: numeric value]",
             m.start(),
             m.end(),
         ))
@@ -941,13 +1063,153 @@ def is_specific_allowed(
     allowed_compact: str,
     cited_norm: str = "",
     cited_compact: str = "",
+    reference_surnames: Optional[Set[str]] = None,
 ) -> bool:
     """
-    True if a SpecificItem is backed by the user's allow-list OR (when in a sentence
-    carrying [n] citations) by any cited reference's title/abstract/venue/authors.
+    True if a SpecificItem is backed by the user's allow-list, OR (when in a sentence
+    carrying [n] citations) by any cited reference's title/abstract/venue/authors, OR
+    (for person/proper names) it matches an author surname of any listed reference.
     """
     if is_token_grounded(item.text, allowed_norm, allowed_compact):
         return True
     if cited_norm and is_token_grounded(item.text, cited_norm, cited_compact):
         return True
+    if (
+        reference_surnames
+        and item.category in ("person_name", "named_entity")
+        and norm_for_grounding(item.text) in reference_surnames
+    ):
+        return True
     return False
+
+
+def reference_author_surnames(literature: Optional[LiteratureOutput]) -> Set[str]:
+    """Normalized author surnames (and full names) of every listed reference."""
+    names: Set[str] = set()
+    if literature is None:
+        return names
+    for ref in literature.papers:
+        for author in ref.authors or []:
+            a = norm_for_grounding(author).strip(" .,")
+            if not a:
+                continue
+            names.add(a)
+            if "," in a:  # "Surname, Given"
+                surname = a.split(",", 1)[0].strip()
+            else:
+                surname = a.split()[-1].strip(".") if a.split() else ""
+            if surname and len(surname) > 1:
+                names.add(surname)
+    return names
+
+
+# ── Placeholder readability ───────────────────────────────────────────────────
+
+_PLACEHOLDER_RUN_RE = re.compile(
+    r"\[TO BE FILLED: [^\]]+\]"
+    r"(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+|\s*/\s*|\s+)\[TO BE FILLED: [^\]]+\])+"
+)
+
+
+def merge_adjacent_placeholders(text: str) -> str:
+    """
+    Merge runs of adjacent placeholders into one readable placeholder:
+      "[TO BE FILLED: frequency value] [TO BE FILLED: tool name] module"
+        -> "[TO BE FILLED: frequency value and tool name] module"
+      "[TO BE FILLED: tool name], [TO BE FILLED: tool name]" -> "[TO BE FILLED: tool names]"
+    Also fixes "an [TO BE FILLED ..." -> "a [TO BE FILLED ...".
+    """
+    def _merge(m: re.Match) -> str:
+        labels = [lab.strip() for lab in re.findall(r"\[TO BE FILLED: ([^\]]+)\]", m.group(0))]
+        uniq: List[str] = []
+        for lab in labels:
+            if lab.lower() not in (u.lower() for u in uniq):
+                uniq.append(lab)
+        if len(uniq) == 1:
+            lab = uniq[0]
+            if len(labels) > 1 and not lab.endswith("s"):
+                lab += "s"
+            return f"[TO BE FILLED: {lab}]"
+        if len(uniq) == 2:
+            return f"[TO BE FILLED: {uniq[0]} and {uniq[1]}]"
+        return "[TO BE FILLED: " + ", ".join(uniq[:-1]) + ", and " + uniq[-1] + "]"
+
+    out = _PLACEHOLDER_RUN_RE.sub(_merge, text)
+    out = re.sub(r"\b([Aa])n(\s+\[TO BE FILLED)", r"\1\2", out)
+    return out
+
+
+# ── Fact-sheet coverage ───────────────────────────────────────────────────────
+
+_COVERAGE_NUMERIC_CATEGORIES = {
+    "chunk_param", "topk_param", "dimension_param", "sample_count", "domain_count",
+    "split_ratio", "learning_rate", "scientific_number", "epochs", "batch_size",
+    "metric_value", "percentage", "size_metric", "latency_metric", "domain_unit",
+}
+
+
+def fact_sheet_coverage_items(input_data: ResearchPaperInput) -> List[str]:
+    """
+    Facts the paper must mention at least once: every technology, the dataset name,
+    and every stated metric/parameter value with a unit found in the user's input.
+    """
+    facts: List[str] = []
+    seen: Set[str] = set()
+
+    def _push(val: str) -> None:
+        v = normalize_unicode_text(val).strip(" .,;:")
+        key = norm_for_grounding(v)
+        if v and key not in seen:
+            seen.add(key)
+            facts.append(v)
+
+    for tech in input_data.technologies or []:
+        if tech and tech.strip():
+            _push(tech)
+
+    if input_data.dataset and input_data.dataset.strip():
+        ds = re.sub(r"\([^)]*\)", " ", input_data.dataset)
+        ds = re.split(r"[,;]", ds)[0]
+        ds = re.sub(r"\s+", " ", ds).strip()
+        if ds:
+            _push(ds)
+
+    user_text = " . ".join(
+        p for p in [
+            input_data.methodology,
+            input_data.results or "",
+            input_data.description,
+            input_data.problem_statement,
+            input_data.dataset or "",
+        ] + _extra_fact_fields(input_data)
+        if p
+    )
+    for item in extract_concrete_specifics(user_text):
+        if item.category in _COVERAGE_NUMERIC_CATEGORIES:
+            _push(item.text)
+    return facts
+
+
+def _extra_fact_fields(input_data: ResearchPaperInput) -> List[str]:
+    """Optional extended input fields (present when the schema defines them)."""
+    out: List[str] = []
+    for name in (
+        "hardware_components", "key_parameters", "num_experiments",
+        "evaluation_metrics", "tool_versions", "limitations", "future_work",
+    ):
+        val = getattr(input_data, name, None)
+        if isinstance(val, str) and val.strip():
+            out.append(val)
+        elif isinstance(val, (int, float)):
+            out.append(str(val))
+    return out
+
+
+def find_missing_facts(paper_text: str, input_data: ResearchPaperInput) -> List[str]:
+    """Return coverage facts (case-insensitive, Unicode-normalized) absent from paper_text."""
+    paper_norm = norm_for_grounding(paper_text)
+    paper_compact = paper_norm.replace(" ", "")
+    return [
+        fact for fact in fact_sheet_coverage_items(input_data)
+        if not is_token_grounded(fact, paper_norm, paper_compact)
+    ]
