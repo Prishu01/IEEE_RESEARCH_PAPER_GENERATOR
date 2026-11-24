@@ -192,6 +192,7 @@ async def run_pipeline(
         # ── Build final response ──────────────────────────────────────────────
         docx_url  = f"/papers/download/{paper_id}/docx"
         latex_url = f"/papers/download/{paper_id}/latex"
+        pdf_url   = f"/papers/download/{paper_id}/pdf"
 
         response = GeneratedPaperResponse(
             paper_id=paper_id,
@@ -203,6 +204,7 @@ async def run_pipeline(
             reviewer_report=review,
             docx_url=docx_url,
             latex_url=latex_url,
+            pdf_url=pdf_url,
             figure=figure_info,
         )
 

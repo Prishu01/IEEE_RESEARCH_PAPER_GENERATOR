@@ -395,9 +395,79 @@ def test_run_pipeline_includes_diagram():
     done_event = next(e for e in events if e["stage"] == "done")
     paper_res = done_event["data"]
 
-    # Verify figure stored in paper dict
+    # Verify figure stored in paper dict and pdf_url set
     assert "figure" in paper_res
     assert paper_res["figure"] is not None
     assert paper_res["figure"]["id"] == "fig1"
     assert "caption" in paper_res["figure"]
-    assert Path(paper_res["figure"]["image_path"]).exists()
+    fig_img = Path(paper_res["figure"]["image_path"])
+    assert fig_img.exists()
+    assert paper_res["pdf_url"] == f"/papers/download/{paper_res['paper_id']}/pdf"
+    fig_img.unlink(missing_ok=True)
+
+
+def test_formatter_pdf_embeds_figure(tmp_path):
+    """Phase 2: FormatterAgent._write_pdf embeds Fig. 1 and 8 pt caption."""
+    from app.agents.formatter_agent import FormatterAgent
+
+    img_path = tmp_path / "fig1.png"
+    rendered = render({
+        "id": "fig1",
+        "nodes": [{"id": "n1", "label": "Input"}, {"id": "n2", "label": "Output"}],
+        "edges": [{"from": "n1", "to": "n2"}],
+    }, img_path)
+    assert rendered is not None and img_path.exists()
+
+    sections = [
+        DraftSection(
+            section_name="III. Methodology",
+            content="The workflow is illustrated in Fig. 1 for end-to-end processing.",
+            is_placeholder=False,
+        )
+    ]
+    ref = PaperReference(
+        ref_number=1,
+        title="Sample Paper",
+        authors=["A. Author"],
+        year=2024,
+        source_api="arxiv",
+    )
+    fig_info = {
+        "id": "fig1",
+        "caption": "End-to-End Processing Architecture",
+        "image_path": str(img_path),
+    }
+
+    formatter = FormatterAgent()
+    pdf_without = tmp_path / "no_fig.pdf"
+    pdf_with = tmp_path / "with_fig.pdf"
+
+    formatter._write_pdf(
+        path=pdf_without,
+        title="Test Paper",
+        author_names="A. Author",
+        affiliation="Institute",
+        abstract="Short abstract.",
+        index_terms=["AI"],
+        sections=sections,
+        references=[ref],
+        figure=None,
+    )
+    formatter._write_pdf(
+        path=pdf_with,
+        title="Test Paper",
+        author_names="A. Author",
+        affiliation="Institute",
+        abstract="Short abstract.",
+        index_terms=["AI"],
+        sections=sections,
+        references=[ref],
+        figure=fig_info,
+    )
+
+    assert pdf_with.exists()
+    assert pdf_with.stat().st_size > pdf_without.stat().st_size
+    raw_without = pdf_without.read_bytes()
+    raw_with = pdf_with.read_bytes()
+    assert b"/Subtype /Image" not in raw_without
+    assert b"/Subtype /Image" in raw_with

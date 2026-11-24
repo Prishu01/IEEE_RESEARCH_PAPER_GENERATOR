@@ -20,7 +20,14 @@ async def list_papers(limit: int = 20, skip: int = 0) -> list[dict]:
     try:
         cursor = db["papers"].find(
             {},
-            {"_id": 1, "title": 1, "created_at": 1, "paper.docx_url": 1, "paper.latex_url": 1},
+            {
+                "_id": 1,
+                "title": 1,
+                "created_at": 1,
+                "paper.docx_url": 1,
+                "paper.latex_url": 1,
+                "paper.pdf_url": 1,
+            },
         ).sort("created_at", -1).skip(skip).limit(limit)
         docs = await cursor.to_list(length=limit)
         # Rename _id to paper_id

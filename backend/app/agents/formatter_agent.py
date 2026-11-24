@@ -85,6 +85,7 @@ class FormatterAgent(BaseAgent):
                     index_terms=writer_output.index_terms,
                     sections=writer_output.sections,
                     references=literature.papers,
+                    figure=figure,
                 )
             except Exception as exc:
                 self.logger.warning("PDF generation failed: %s", exc)
@@ -223,13 +224,14 @@ class FormatterAgent(BaseAgent):
         index_terms: List[str],
         sections: List[DraftSection],
         references: List[PaperReference],
+        figure: Optional[Dict[str, Any]] = None,
     ) -> None:
         from reportlab.lib.pagesizes import letter
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
         from reportlab.lib.units import inch
         from reportlab.lib.colors import HexColor
         from reportlab.platypus import (
-            SimpleDocTemplate, Paragraph, Spacer, HRFlowable
+            SimpleDocTemplate, Paragraph, Spacer, HRFlowable, Image
         )
         from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
 
@@ -311,6 +313,39 @@ class FormatterAgent(BaseAgent):
             leading=12,
             spaceAfter=8,
         )
+        style_caption = ParagraphStyle(
+            "IEEECaption",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=10,
+            alignment=TA_CENTER,
+            spaceBefore=2,
+            spaceAfter=8,
+        )
+
+        # Figure setup
+        fig_inserted = False
+        fig_img_path: Optional[Path] = None
+        fig_caption = "System Architecture Overview"
+        if figure and isinstance(figure, dict):
+            raw_img = figure.get("image_path")
+            if raw_img and Path(raw_img).exists():
+                fig_img_path = Path(raw_img)
+            fig_caption = figure.get("caption", fig_caption)
+
+        def _append_pdf_figure() -> None:
+            if not fig_img_path:
+                return
+            img = Image(str(fig_img_path))
+            target_w = 3.4 * inch
+            if img.imageWidth > 0:
+                scale = target_w / img.imageWidth
+                img.drawWidth = target_w
+                img.drawHeight = img.imageHeight * scale
+            img.hAlign = "CENTER"
+            elements.append(Spacer(1, 6))
+            elements.append(img)
+            elements.append(Paragraph(f"Fig. 1. {self._pdf_escape(fig_caption)}", style_caption))
 
         elements = []
 
@@ -371,6 +406,16 @@ class FormatterAgent(BaseAgent):
                         escaped,
                     )
                     elements.append(Paragraph(escaped, style_body))
+
+                    # Insert Fig. 1 after the first paragraph that cites it
+                    if fig_img_path and not fig_inserted and re.search(r"(?:Fig\.|Figure)\s*1\b", para_text, re.IGNORECASE):
+                        _append_pdf_figure()
+                        fig_inserted = True
+
+            # Fallback: if in Methodology and figure not yet inserted
+            if fig_img_path and not fig_inserted and "methodology" in sec.section_name.lower():
+                _append_pdf_figure()
+                fig_inserted = True
 
         # ── References ──
         elements.append(Spacer(1, 10))
