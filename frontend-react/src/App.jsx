@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import './App.css';
 
 import Sidebar from './components/Sidebar';
@@ -20,6 +20,7 @@ const INITIAL_STATUSES = {
   planning: 'idle',
   literature: 'idle',
   writing: 'idle',
+  diagram: 'idle',
   formatting: 'idle',
   reviewing: 'idle',
 };
@@ -29,6 +30,7 @@ const STAGE_MAP = {
   planning:   'planning',
   literature: 'literature',
   writing:    'writing',
+  diagram:    'diagram',
   formatting: 'formatting',
   reviewing:  'reviewing',
 };
@@ -43,6 +45,13 @@ function GeneratePage() {
   const [pipelineError, setPipelineError] = useState('');
   const [currentStage, setCurrentStage] = useState('input');
   const logRef = useRef(null);
+  const abortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const addLog = useCallback((msg, type = '') => {
     setLogEntries(prev => [
@@ -99,6 +108,10 @@ function GeneratePage() {
   }, [addLog]);
 
   const handleGenerateStart = useCallback(async (payload) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     // Reset state
     setIsGenerating(true);
     setPipelineError('');
@@ -110,6 +123,7 @@ function GeneratePage() {
       planning: 'idle',
       literature: 'idle',
       writing: 'idle',
+      diagram: 'idle',
       formatting: 'idle',
       reviewing: 'idle',
     });
@@ -122,8 +136,16 @@ function GeneratePage() {
       (errMsg) => {
         addLog(errMsg, 'error');
         setPipelineError(errMsg);
+        setStageStatuses(prev => {
+          const next = { ...prev };
+          Object.keys(next).forEach(k => {
+            if (next[k] === 'running') next[k] = 'error';
+          });
+          return next;
+        });
         setIsGenerating(false);
       },
+      controller.signal,
     );
   }, [handleEvent, addLog]);
 
@@ -203,7 +225,7 @@ function GeneratePage() {
             padding: '3px 10px',
             borderRadius: 999,
           }}>
-            5-agent pipeline
+            6-agent pipeline
           </span>
         </div>
         <AgentWorkflow stageStatuses={stageStatuses} />
@@ -277,8 +299,10 @@ function buildCompletedMsg(stage, data) {
       return `Literature — ${data?.paper_count || 0} references retrieved.`;
     case 'writing':
       return `Writing — ${data?.sections_drafted || 0} sections drafted (${data?.abstract_word_count || 0}-word abstract).`;
+    case 'diagram':
+      return `Diagram — ${data?.caption || (data?.skipped ? 'Skipped' : 'Architecture rendered')}.`;
     case 'formatting':
-      return `Formatting — DOCX + LaTeX files saved.`;
+      return `Formatting — DOCX + LaTeX + PDF files saved.`;
     case 'reviewing':
       return `Review — ${data?.passed ? 'PASSED ✓' : 'ISSUES FOUND ✗'} (${data?.warning_count || 0} notice(s)).`;
     default:

@@ -64,14 +64,16 @@ export async function validatePaper(payload) {
  * @param {object} payload - ResearchPaperInput fields
  * @param {function} onEvent - called with each parsed SSE event object
  * @param {function} onError - called with an error string
+ * @param {AbortSignal} [signal] - optional AbortSignal to cancel the stream
  * @returns {Promise<void>}
  */
-export async function generatePaperStream(payload, onEvent, onError) {
+export async function generatePaperStream(payload, onEvent, onError, signal) {
   try {
     const res = await fetch(`${API_BASE}/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     });
 
     if (!res.ok) {
@@ -109,6 +111,7 @@ export async function generatePaperStream(payload, onEvent, onError) {
       }
     }
   } catch (err) {
+    if (err.name === 'AbortError') return;
     onError(`Network error: ${err.message}`);
   }
 }

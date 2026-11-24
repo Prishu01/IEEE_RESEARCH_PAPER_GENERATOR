@@ -679,6 +679,7 @@
 .agent-card.planner::before   { background: linear-gradient(90deg, #6366f1, #818cf8); }
 .agent-card.literature::before { background: linear-gradient(90deg, #0ea5e9, #38bdf8); }
 .agent-card.writer::before    { background: linear-gradient(90deg, #10b981, #34d399); }
+.agent-card.diagram::before   { background: linear-gradient(90deg, #14b8a6, #2dd4bf); }
 .agent-card.formatter::before { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
 .agent-card.reviewer::before  { background: linear-gradient(90deg, #ef4444, #f87171); }
 
@@ -692,6 +693,7 @@
 .agent-card.planner   .agent-icon-wrap { background: #ede9fe; color: #6d28d9; }
 .agent-card.literature .agent-icon-wrap { background: #e0f2fe; color: #0284c7; }
 .agent-card.writer    .agent-icon-wrap { background: #d1fae5; color: #065f46; }
+.agent-card.diagram   .agent-icon-wrap { background: #ccfbf1; color: #0f766e; }
 .agent-card.formatter .agent-icon-wrap { background: #fef3c7; color: #92400e; }
 .agent-card.reviewer  .agent-icon-wrap { background: #fee2e2; color: #991b1b; }
 

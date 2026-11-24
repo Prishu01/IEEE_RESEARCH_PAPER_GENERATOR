@@ -1,4 +1,5 @@
-import { FileText, AlertTriangle, CheckCircle, XCircle } from 'lucide-react';
+import { useState } from 'react';
+import { FileText, AlertTriangle, CheckCircle, XCircle, Trash2 } from 'lucide-react';
 
 function PlaceholderView() {
   return (
@@ -16,7 +17,10 @@ function PlaceholderView() {
 }
 
 function PaperDoc({ paper }) {
-  const { title, abstract, index_terms, sections, references, reviewer_report } = paper;
+  const { title, abstract, index_terms, sections, references, reviewer_report, figure } = paper;
+  const [diagramRemoved, setDiagramRemoved] = useState(false);
+
+  const figSrc = figure?.url || figure?.image_path;
 
   return (
     <div className="paper-doc">
@@ -47,6 +51,64 @@ function PaperDoc({ paper }) {
       )}
 
       <hr className="paper-doc-divider" />
+
+      {/* System Architecture Diagram (Fig. 1) */}
+      {figSrc && !diagramRemoved && (
+        <div
+          id="diagram-container"
+          style={{
+            textAlign: 'center',
+            margin: '16px 0 20px',
+            padding: '14px',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius)',
+            background: '#fff',
+          }}
+        >
+          <div className="paper-section-heading" style={{ marginBottom: 10 }}>
+            System Architecture (Fig. 1)
+          </div>
+          <img
+            id="diagram-img"
+            src={figSrc}
+            alt={figure.caption || 'System Architecture Diagram'}
+            style={{ maxWidth: '100%', height: 'auto', borderRadius: 6 }}
+          />
+          <p
+            id="diagram-caption"
+            style={{
+              fontSize: '0.82rem',
+              fontWeight: 500,
+              color: 'var(--text-secondary)',
+              marginTop: 8,
+              marginBottom: 10,
+            }}
+          >
+            Fig. 1. {figure.caption || 'System Architecture and Workflow Overview'}
+          </p>
+          <button
+            type="button"
+            id="remove-diagram-btn"
+            onClick={() => setDiagramRemoved(true)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '6px 12px',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              color: '#dc2626',
+              background: '#fef2f2',
+              border: '1px solid #fca5a5',
+              borderRadius: 'var(--radius)',
+              cursor: 'pointer',
+            }}
+          >
+            <Trash2 size={13} />
+            Remove diagram
+          </button>
+        </div>
+      )}
 
       {/* Body Sections */}
       {(sections || []).map((sec, i) => {
@@ -134,7 +196,7 @@ function romanOrNum(i) {
 export default function PaperPreview({ paper }) {
   return (
     <div className="paper-preview">
-      {paper ? <PaperDoc paper={paper} /> : <PlaceholderView />}
+      {paper ? <PaperDoc key={paper.paper_id || paper.title} paper={paper} /> : <PlaceholderView />}
     </div>
   );
 }

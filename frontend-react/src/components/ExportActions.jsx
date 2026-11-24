@@ -22,18 +22,17 @@ const EXPORT_BUTTONS = [
     urlKey: 'pdf_url',
     mimeType: 'application/pdf',
     filename: 'paper.pdf',
-    comingSoon: true,
   },
   {
     id: 'latex',
     label: 'Download LaTeX',
-    sublabel: 'IEEEtran .tex',
+    sublabel: 'IEEEtran .zip',
     icon: Code,
     iconBg: '#ede9fe',
     iconColor: '#6d28d9',
     urlKey: 'latex_url',
-    mimeType: 'application/x-tex',
-    filename: 'paper.tex',
+    mimeType: 'application/zip',
+    filename: 'paper_latex.zip',
   },
   {
     id: 'citations',
@@ -48,14 +47,12 @@ const EXPORT_BUTTONS = [
 ];
 
 export default function ExportActions({ paper }) {
-  const API_BASE = 'http://127.0.0.1:8000';
-
   return (
     <div className="export-grid">
       {EXPORT_BUTTONS.map(btn => {
         const Icon = btn.icon;
         const url = btn.urlKey && paper?.[btn.urlKey]
-          ? `${API_BASE}${paper[btn.urlKey]}`
+          ? paper[btn.urlKey]
           : null;
 
         const isAvailable = !!url && !btn.comingSoon;

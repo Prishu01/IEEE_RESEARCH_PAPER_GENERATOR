@@ -1,4 +1,4 @@
-import { Brain, Search, PenTool, Layout, ShieldCheck } from 'lucide-react';
+import { Brain, Search, PenTool, GitBranch, Layout, ShieldCheck } from 'lucide-react';
 
 const AGENTS = [
   {
@@ -33,7 +33,18 @@ const AGENTS = [
     desc: [
       'Drafts each IEEE section using verified sources only.',
       'Uses [n] citation markers tied to real retrieved papers.',
-      'Inserts placeholders — never fabricates results or citations.',
+      'Cites Fig. 1 in Methodology without fabricating metrics.',
+    ],
+  },
+  {
+    id: 'diagram',
+    type: 'diagram',
+    stage: 'diagram',
+    name: 'Diagram Agent',
+    icon: GitBranch,
+    desc: [
+      'Generates JSON architecture graph (≤10 nodes, ≤14 edges).',
+      'Renders 300 DPI column-width Fig. 1 PNG via Graphviz.',
     ],
   },
   {
@@ -43,8 +54,8 @@ const AGENTS = [
     name: 'Formatter Agent',
     icon: Layout,
     desc: [
-      'Builds an IEEE-compliant .docx file via python-docx.',
-      'Generates an IEEEtran-compatible .tex LaTeX file.',
+      'Builds IEEE-compliant .docx and .pdf with Fig. 1 embedded.',
+      'Packages IEEEtran .tex and figures/ into a .zip bundle.',
     ],
   },
   {

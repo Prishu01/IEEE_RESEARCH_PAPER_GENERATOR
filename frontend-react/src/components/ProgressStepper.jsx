@@ -5,7 +5,8 @@ const STEPS = [
   { id: 'planning',   label: 'Planner',    sub: 'IEEE outline' },
   { id: 'literature', label: 'Literature', sub: 'Citations' },
   { id: 'writing',    label: 'Writer',     sub: 'Draft sections' },
-  { id: 'formatting', label: 'Formatter',  sub: 'DOCX & LaTeX' },
+  { id: 'diagram',    label: 'Diagram',    sub: 'Architecture' },
+  { id: 'formatting', label: 'Formatter',  sub: 'DOCX, LaTeX & PDF' },
   { id: 'reviewing',  label: 'Review',     sub: 'QA check' },
 ];
 
