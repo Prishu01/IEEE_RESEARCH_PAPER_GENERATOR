@@ -66,7 +66,7 @@ class LiteratureAgent(BaseAgent):
         params = {
             "query": query,
             "limit": _MAX_PER_QUERY,
-            "fields": "title,authors,year,venue,externalIds,url",
+            "fields": "title,authors,year,venue,externalIds,url,abstract",
         }
         headers = {}
         if settings.semantic_scholar_api_key:
@@ -95,6 +95,7 @@ class LiteratureAgent(BaseAgent):
             year=p.get("year"),
             doi=doi,
             url=p.get("url"),
+            abstract=self._clean_abstract(p.get("abstract")),
             source_api="semantic_scholar",
         )
 
@@ -151,6 +152,8 @@ class LiteratureAgent(BaseAgent):
                     pass
             link_el = entry.find("atom:id", ns)
             url = link_el.text.strip() if link_el is not None else None
+            summary_el = entry.find("atom:summary", ns)
+            abstract = self._clean_abstract(summary_el.text if summary_el is not None else None)
 
             refs.append(
                 PaperReference(
@@ -161,6 +164,7 @@ class LiteratureAgent(BaseAgent):
                     year=year,
                     doi=None,
                     url=url,
+                    abstract=abstract,
                     source_api="arxiv",
                 )
             )
@@ -223,7 +227,7 @@ class LiteratureAgent(BaseAgent):
         params = {
             "search": query,
             "per-page": _MAX_PER_QUERY,
-            "select": "title,authorships,publication_year,primary_location,doi,id",
+            "select": "title,authorships,publication_year,primary_location,doi,id,abstract_inverted_index",
         }
         try:
             resp = await client.get(
@@ -248,6 +252,7 @@ class LiteratureAgent(BaseAgent):
         doi = r.get("doi")
         if doi and doi.startswith("https://doi.org/"):
             doi = doi[len("https://doi.org/"):]
+        abstract = self._reconstruct_openalex_abstract(r.get("abstract_inverted_index"))
         return PaperReference(
             ref_number=0,
             title=r.get("title", "Unknown Title"),
@@ -256,8 +261,34 @@ class LiteratureAgent(BaseAgent):
             year=r.get("publication_year"),
             doi=doi,
             url=r.get("id"),
+            abstract=abstract,
             source_api="openalex",
         )
+
+    @staticmethod
+    def _clean_abstract(raw: Optional[str], limit: int = 240) -> Optional[str]:
+        if not raw or not isinstance(raw, str):
+            return None
+        cleaned = re.sub(r"\s+", " ", raw).strip()
+        if not cleaned:
+            return None
+        return cleaned[:limit].rstrip() + ("..." if len(cleaned) > limit else "")
+
+    @classmethod
+    def _reconstruct_openalex_abstract(cls, inv_index: Optional[dict]) -> Optional[str]:
+        if not isinstance(inv_index, dict) or not inv_index:
+            return None
+        pairs = []
+        for word, positions in inv_index.items():
+            if not isinstance(positions, list):
+                continue
+            for pos in positions:
+                if isinstance(pos, int) and pos < 60:
+                    pairs.append((pos, word))
+        if not pairs:
+            return None
+        pairs.sort(key=lambda item: item[0])
+        return cls._clean_abstract(" ".join(word for _, word in pairs))
 
     # ── Deduplication & ranking ───────────────────────────────────────────────
 

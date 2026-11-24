@@ -84,6 +84,7 @@ class PaperReference(BaseModel):
     year: Optional[int] = None
     doi: Optional[str] = None
     url: Optional[str] = None
+    abstract: Optional[str] = None
     source_api: str
 
 

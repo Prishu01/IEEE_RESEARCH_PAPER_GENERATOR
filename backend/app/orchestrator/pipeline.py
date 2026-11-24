@@ -24,7 +24,7 @@ from app.schemas.paper import (
 )
 from app.agents.planner_agent import PlannerAgent
 from app.agents.literature_agent import LiteratureAgent
-from app.agents.writer_agent import WriterAgent
+from app.agents.writer_agent import WriterAgent, align_citations_and_references
 from app.agents.diagram_agent import DiagramAgent
 from app.agents.formatter_agent import FormatterAgent
 from app.agents.reviewer_agent import ReviewerAgent
@@ -119,6 +119,7 @@ async def run_pipeline(
             writer.run(paper_input, plan, literature),
             STAGE_WRITING,
         )
+        draft, literature = align_citations_and_references(draft, literature)
         yield _event(STAGE_WRITING, "completed", {
             "sections_drafted":    len(draft.sections),
             "abstract_word_count": len(draft.abstract.split()),

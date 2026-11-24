@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Callable, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 from app.agents.base import BaseAgent
 from app.agents.llm_client import chat_complete
@@ -17,6 +17,7 @@ from app.schemas.paper import (
     ResearchPaperInput,
     PlannerOutput,
     LiteratureOutput,
+    PaperReference,
     WriterOutput,
     DraftSection,
 )
@@ -169,13 +170,8 @@ class WriterAgent(BaseAgent):
     ) -> str:
         techs = ", ".join(d.technologies)
 
-        # Citation pool — keep brief (title + year only) to save tokens
-        pool_lines = []
-        for p in lit.papers:
-            first_author = p.authors[0] if p.authors else "Unknown"
-            year = p.year or "n.d."
-            pool_lines.append(f"  [{p.ref_number}] {first_author}, \"{p.title[:80]}\", {year}.")
-        pool_text = "\n".join(pool_lines) if pool_lines else "  (No papers retrieved)"
+        # Citation pool — include title + topic/abstract snippet for accurate topical matching
+        pool_text = self._format_pool_text(lit)
 
         # Section plan — section name + placeholder flag only (skip verbose guidance)
         plan_lines = []
@@ -208,6 +204,7 @@ Venue: {d.target_venue or "Not specified"}
 {plan_text}
 
 === CITATION POOL ===
+(Cite [n] ONLY when reference [n]'s title/topic matches the claim in that sentence.)
 {pool_text}
 
 === FIGURE AVAILABLE ===
@@ -341,11 +338,7 @@ Draft all sections now. Return only the JSON object."""
         existing: List[DraftSection],
     ) -> str:
         techs = ", ".join(d.technologies)
-        pool_lines = [
-            f"  [{p.ref_number}] {(p.authors[0] if p.authors else 'Unknown')}, \"{p.title[:80]}\", {p.year or 'n.d.'}."
-            for p in lit.papers
-        ]
-        pool_text = "\n".join(pool_lines) if pool_lines else "  (No papers retrieved)"
+        pool_text = self._format_pool_text(lit)
         miss_text = "\n".join(f"  - {s.section_name}" for s in missing_sections)
         done_names = ", ".join(s.section_name for s in existing) or "None"
         results_line = (
@@ -365,6 +358,7 @@ Methodology: {d.methodology[:350]}
 {results_line}
 
 === CITATION POOL ===
+(Cite [n] ONLY when reference [n]'s title/topic matches the claim in that sentence.)
 {pool_text}
 
 Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<text>", "is_placeholder": false}}]}}."""
@@ -396,6 +390,22 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             present_keys.add(key)
             added += 1
         return added
+
+    # ── Citation pool formatting & alignment ──────────────────────────────────
+
+    @staticmethod
+    def _format_pool_text(lit: LiteratureOutput) -> str:
+        if not lit.papers:
+            return "  (No papers retrieved)"
+        pool_lines = []
+        for p in lit.papers:
+            first_author = p.authors[0] if p.authors else "Unknown"
+            year = p.year or "n.d."
+            line = f"  [{p.ref_number}] {first_author}, \"{p.title[:90]}\", {year}."
+            if p.abstract:
+                line += f" Topic: {p.abstract[:160]}"
+            pool_lines.append(line)
+        return "\n".join(pool_lines)
 
     # ── Citation sanitization ─────────────────────────────────────────────────
 
@@ -472,7 +482,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 sorted(valid_ref_numbers),
             )
         else:
-            self.logger.debug("Citation sanitizer: all citations are within pool.")
+            self.logger.debug("Citation sanitizer: all citations are within pool.") if not removed else None
 
         return WriterOutput(
             sections=clean_sections,
@@ -689,3 +699,108 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             abstract=clean_abstract,
             index_terms=writer_output.index_terms,
         )
+
+
+_CITATION_EXPR_RE = re.compile(
+    r"\[(\d+)\]\s*[-–\u2010-\u2012\u2212]\s*\[(\d+)\]|\[([0-9,\s\-–\u2010-\u2012\u2212]+)\]"
+)
+
+
+def _expand_citation_match(m: re.Match, valid_ref_numbers: set[int]) -> List[int]:
+    """Expand a bracketed citation match ([5], [1, 3], [1-3], or [1]-[3]) to valid ints."""
+    nums: List[int] = []
+    if m.group(1) and m.group(2):
+        a, b = int(m.group(1)), int(m.group(2))
+        lo, hi = min(a, b), max(a, b)
+        if hi - lo <= 30:
+            nums.extend(n for n in range(lo, hi + 1) if n in valid_ref_numbers)
+    else:
+        inner = m.group(3) or ""
+        for part in re.split(r"[,\s]+", inner):
+            part = part.strip()
+            if not part:
+                continue
+            range_m = re.match(r"^(\d+)[\-–\u2010-\u2012\u2212](\d+)$", part)
+            if range_m:
+                start, end = int(range_m.group(1)), int(range_m.group(2))
+                lo, hi = min(start, end), max(start, end)
+                if hi - lo <= 30:
+                    nums.extend(n for n in range(lo, hi + 1) if n in valid_ref_numbers)
+            else:
+                try:
+                    n = int(part)
+                    if n in valid_ref_numbers:
+                        nums.append(n)
+                except ValueError:
+                    pass
+    seen: set[int] = set()
+    return [x for x in nums if not (x in seen or seen.add(x))]  # type: ignore[func-returns-value]
+
+
+def align_citations_and_references(
+    writer_output: WriterOutput,
+    literature: LiteratureOutput,
+) -> Tuple[WriterOutput, LiteratureOutput]:
+    """
+    Renumber in-text citations in order of first appearance (Abstract -> sections)
+    and drop uncited references from LiteratureOutput so every reference is cited.
+    """
+    ref_map: Dict[int, PaperReference] = {p.ref_number: p for p in literature.papers}
+    valid_nums = set(ref_map.keys())
+    old_to_new: Dict[int, int] = {}
+
+    def _register_appearance(text: str) -> None:
+        for m in _CITATION_EXPR_RE.finditer(text):
+            for n in _expand_citation_match(m, valid_nums):
+                if n not in old_to_new:
+                    old_to_new[n] = len(old_to_new) + 1
+
+    _register_appearance(writer_output.abstract)
+    for sec in writer_output.sections:
+        _register_appearance(sec.content)
+
+    def _rewrite_text(text: str) -> str:
+        def _repl(m: re.Match) -> str:
+            expanded = _expand_citation_match(m, valid_nums)
+            mapped: List[int] = []
+            seen: set[int] = set()
+            for n in expanded:
+                new_n = old_to_new.get(n)
+                if new_n is not None and new_n not in seen:
+                    seen.add(new_n)
+                    mapped.append(new_n)
+            if not mapped:
+                return ""
+            return "[" + ", ".join(str(x) for x in mapped) + "]"
+
+        rewritten = _CITATION_EXPR_RE.sub(_repl, text)
+        # Clean extra space left if invalid bracket dropped before punctuation
+        return re.sub(r"\s+([.,;:])", r"\1", rewritten)
+
+    new_abstract = _rewrite_text(writer_output.abstract)
+    new_sections = [
+        DraftSection(
+            section_name=sec.section_name,
+            content=_rewrite_text(sec.content),
+            is_placeholder=sec.is_placeholder,
+        )
+        for sec in writer_output.sections
+    ]
+
+    ordered_old_nums = [old for old, _ in sorted(old_to_new.items(), key=lambda kv: kv[1])]
+    new_papers = [
+        ref_map[old].model_copy(update={"ref_number": old_to_new[old]})
+        for old in ordered_old_nums
+    ]
+
+    return (
+        WriterOutput(
+            sections=new_sections,
+            abstract=new_abstract,
+            index_terms=writer_output.index_terms,
+        ),
+        LiteratureOutput(
+            papers=new_papers,
+            query_used=literature.query_used,
+        ),
+    )

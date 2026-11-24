@@ -1036,3 +1036,139 @@ def test_pdf_glyph_sanitization_with_fa1437f8_text(tmp_path):
         ],
     )
     assert pdf_path.exists() and pdf_path.read_bytes().startswith(b"%PDF")
+
+
+# ── Commit 5: Citation renumbering, uncited pruning, abstracts & .tex/.bib ───
+
+def test_citations_renumbered_and_uncited_dropped():
+    """Citations in abstract + body (including [2]-[4] ranges) renumber by first appearance; uncited refs drop."""
+    from app.agents.writer_agent import align_citations_and_references
+
+    papers = [
+        PaperReference(ref_number=i, title=f"Paper {i}", authors=[f"A{i}"], year=2024, source_api="arxiv")
+        for i in range(1, 9)
+    ]
+    lit = LiteratureOutput(papers=papers, query_used=["cnn"])
+    draft = WriterOutput(
+        abstract="We extend [5] for edge classification.",
+        index_terms=["CNN"],
+        sections=[
+            DraftSection(section_name="I. Introduction", content="Intro builds on [5] and [7].", is_placeholder=False),
+            DraftSection(section_name="II. Related Work", content="Baselines include [2]-[4].", is_placeholder=False),
+        ],
+    )
+
+    aligned_draft, aligned_lit = align_citations_and_references(draft, lit)
+
+    # First appearance order: 5 -> 1, 7 -> 2, 2 -> 3, 3 -> 4, 4 -> 5; uncited 1, 6, 8 dropped
+    assert "[1]" in aligned_draft.abstract
+    assert "[1] and [2]" in aligned_draft.sections[0].content
+    assert "[3, 4, 5]" in aligned_draft.sections[1].content
+    assert [(p.ref_number, p.title) for p in aligned_lit.papers] == [
+        (1, "Paper 5"),
+        (2, "Paper 7"),
+        (3, "Paper 2"),
+        (4, "Paper 3"),
+        (5, "Paper 4"),
+    ]
+
+
+def test_latex_and_bib_citation_consistency(tmp_path):
+    """Exported .tex and references.bib agree: every \\cite key is in .bib, every .bib entry is cited, ordered by first appearance."""
+    import re
+    from app.agents.writer_agent import align_citations_and_references
+    from app.agents.formatter_agent import FormatterAgent
+
+    papers = [
+        PaperReference(ref_number=1, title="Unused Paper", authors=["U. One"], year=2020, source_api="arxiv"),
+        PaperReference(ref_number=2, title="Second Cited", authors=["B. Two"], year=2022, doi="10.1000/two", source_api="crossref"),
+        PaperReference(ref_number=3, title="Third Cited", authors=["C. Three"], year=2023, source_api="openalex"),
+        PaperReference(ref_number=4, title="First Cited", authors=["D. Four"], year=2024, source_api="arxiv"),
+    ]
+    lit = LiteratureOutput(papers=papers, query_used=["cnn"])
+    draft = WriterOutput(
+        abstract="Abstract cites [4].",
+        index_terms=["CNN"],
+        sections=[
+            DraftSection(section_name="I. Introduction", content="Uses [4] and [2]-[3].", is_placeholder=False),
+            DraftSection(section_name="III. Methodology", content="Diagram in Fig. 1 with [2].", is_placeholder=False),
+        ],
+    )
+
+    aligned_draft, aligned_lit = align_citations_and_references(draft, lit)
+    assert aligned_draft.abstract == "Abstract cites [1]."
+    assert "[1] and [2, 3]" in aligned_draft.sections[0].content
+
+    # Also verify DOCX & PDF render cleanly with aligned citations/refs
+    docx_out = tmp_path / "paper.docx"
+    pdf_out = tmp_path / "paper.pdf"
+    export_docx(docx_out, "Test", "Author", None, aligned_draft.abstract, aligned_draft.index_terms, aligned_draft.sections, aligned_lit.papers)
+    FormatterAgent()._write_pdf(pdf_out, "Test", "Author", None, aligned_draft.abstract, aligned_draft.index_terms, aligned_draft.sections, aligned_lit.papers)
+    assert docx_out.exists() and pdf_out.exists()
+
+    # Export LaTeX + BibTeX zip
+    tex_out = tmp_path / "paper.tex"
+    zip_path = export_latex(tex_out, "Test", "Author", None, aligned_draft.abstract, aligned_draft.index_terms, aligned_draft.sections, aligned_lit.papers)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        assert "paper.tex" in zf.namelist()
+        assert "references.bib" in zf.namelist()
+        tex_src = zf.read("paper.tex").decode("utf-8")
+        bib_src = zf.read("references.bib").decode("utf-8")
+
+    cite_keys_in_order: list[str] = []
+    for m in re.finditer(r"\\cite\{([^}]+)\}", tex_src):
+        for k in m.group(1).split(","):
+            k = k.strip()
+            if k not in cite_keys_in_order:
+                cite_keys_in_order.append(k)
+
+    bib_keys_in_order = re.findall(r"@\w+\{([^,\s]+),", bib_src)
+
+    assert cite_keys_in_order == ["ref1", "ref2", "ref3"]
+    assert bib_keys_in_order == cite_keys_in_order
+    assert set(cite_keys_in_order) == set(bib_keys_in_order)
+    assert "Unused Paper" not in bib_src
+
+
+def test_literature_agent_populates_abstract_and_writer_prompt_includes_it():
+    """LiteratureAgent extracts short abstracts (arXiv + OpenAlex) and WriterAgent shows them in prompt."""
+    from app.agents.literature_agent import LiteratureAgent
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan
+
+    lit_agent = LiteratureAgent()
+    arxiv_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>http://arxiv.org/abs/2401.00001</id>
+        <title>Edge MobileNetV3</title>
+        <summary>Quantized leaf classifier running offline on edge CPUs.</summary>
+        <published>2024-01-10T00:00:00Z</published>
+        <author><name>Jane Doe</name></author>
+      </entry>
+    </feed>"""
+    arxiv_refs = lit_agent._parse_arxiv(arxiv_xml)
+    assert len(arxiv_refs) == 1
+    assert "Quantized leaf classifier" in (arxiv_refs[0].abstract or "")
+
+    oa_ref = lit_agent._oa_to_ref({
+        "title": "Plant Disease Survey",
+        "authorships": [{"author": {"display_name": "John Smith"}}],
+        "publication_year": 2023,
+        "primary_location": {"source": {"display_name": "Sensors"}},
+        "doi": "https://doi.org/10.1000/oa1",
+        "abstract_inverted_index": {"Deep": [0], "CNNs": [1], "detect": [2], "leaf": [3], "blight.": [4]},
+    })
+    assert oa_ref.abstract == "Deep CNNs detect leaf blight."
+
+    inp = ResearchPaperInput(
+        title="Plant CNN",
+        problem_statement="Crop losses occur due to late plant disease detection.",
+        description="Edge CNN pipeline for leaf images.",
+        technologies=["MobileNetV3"],
+        methodology="Resizes leaf images and classifies disease.",
+    )
+    plan = PlannerOutput(sections=[IEEESectionPlan(section_name="I. Introduction", guidance="Intro")], search_queries=["plant"], index_terms=["CNN"], missing_info_flags=[])
+    lit_out = LiteratureOutput(papers=[arxiv_refs[0].model_copy(update={"ref_number": 1})], query_used=["plant"])
+    prompt = WriterAgent()._build_prompt(inp, plan, lit_out)
+    assert "Quantized leaf classifier running offline on edge CPUs." in prompt

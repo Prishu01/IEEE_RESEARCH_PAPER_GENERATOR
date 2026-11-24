@@ -23,6 +23,7 @@ import docx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt, RGBColor
 
+from app.agents.writer_agent import _CITATION_EXPR_RE, _expand_citation_match
 from app.schemas.paper import DraftSection, PaperReference
 
 logger = logging.getLogger(__name__)
@@ -296,9 +297,11 @@ def export_latex(
 
     lines += [r"\maketitle", ""]
 
+    valid_ref_nums = {ref.ref_number for ref in references}
+
     lines += [
         r"\begin{abstract}",
-        latex_escape(abstract),
+        _latex_escape_with_citations(abstract, valid_ref_nums),
         r"\end{abstract}",
         "",
     ]
@@ -338,7 +341,7 @@ def export_latex(
 
         paragraphs = [p.strip() for p in sec.content.split("\n\n") if p.strip()]
         for para in paragraphs:
-            lines.append(latex_escape(para))
+            lines.append(_latex_escape_with_citations(para, valid_ref_nums))
             lines.append("")
 
             # Insert figure environment after the first paragraph that cites Fig. 1
@@ -360,28 +363,64 @@ def export_latex(
             lines.append("")
             fig_inserted = True
 
-    # References
-    lines.append(r"\begin{thebibliography}{99}")
-    for ref in references:
-        cite_key = f"ref{ref.ref_number}"
-        lines.append(r"\bibitem{" + cite_key + "}")
-        lines.append(latex_escape(format_ieee_reference(ref)))
-        lines.append("")
-    lines.append(r"\end{thebibliography}")
+    # References via BibTeX (references.bib)
+    lines.append(r"\bibliographystyle{IEEEtran}")
+    lines.append(r"\bibliography{references}")
     lines.append("")
     lines.append(r"\end{document}")
 
-    # Write .tex file
+    # Write .tex and references.bib files
     tex_path.write_text("\n".join(lines), encoding="utf-8")
+    bib_path = tex_path.parent / "references.bib"
+    bib_entries = [_format_bibtex_entry(ref) for ref in references]
+    bib_path.write_text("\n\n".join(bib_entries) + ("\n" if bib_entries else ""), encoding="utf-8")
 
-    # Create .zip package containing .tex and figures/ folder
+    # Create .zip package containing .tex, references.bib, and figures/ folder
     zip_path = tex_path.with_suffix(".zip")
     with zipfile.ZipFile(str(zip_path), "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(str(tex_path), arcname=tex_path.name)
+        zf.write(str(bib_path), arcname="references.bib")
         if tex_figures_dir.exists():
             for fig_file in tex_figures_dir.iterdir():
                 if fig_file.is_file():
                     zf.write(str(fig_file), arcname=f"figures/{fig_file.name}")
 
-    logger.info("Saved LaTeX to %s and ZIP to %s", tex_path, zip_path)
+    logger.info("Saved LaTeX to %s, BibTeX to %s, and ZIP to %s", tex_path, bib_path, zip_path)
     return str(zip_path)
+
+
+def _latex_escape_with_citations(text: str, valid_ref_nums: set[int]) -> str:
+    """Escape LaTeX text while converting valid [n] / [1]-[3] markers into \\cite{refN}."""
+    parts: List[str] = []
+    cursor = 0
+    for m in _CITATION_EXPR_RE.finditer(text):
+        parts.append(latex_escape(text[cursor:m.start()]))
+        nums = _expand_citation_match(m, valid_ref_nums)
+        if nums:
+            parts.append(r"\cite{" + ",".join(f"ref{n}" for n in nums) + "}")
+        else:
+            parts.append(latex_escape(m.group(0)))
+        cursor = m.end()
+    parts.append(latex_escape(text[cursor:]))
+    return "".join(parts)
+
+
+def _format_bibtex_entry(ref: PaperReference) -> str:
+    """Format a PaperReference as a BibTeX @article entry keyed by refN."""
+    cite_key = f"ref{ref.ref_number}"
+    authors = " and ".join(ref.authors) if ref.authors else "Unknown Author"
+    year = str(ref.year) if ref.year else "n.d."
+    venue = ref.venue or ref.source_api or "Preprint"
+    lines = [
+        f"@article{{{cite_key},",
+        f"  author = {{{latex_escape(authors)}}},",
+        f"  title = {{{{{latex_escape(ref.title)}}}}},",
+        f"  journal = {{{latex_escape(venue)}}},",
+        f"  year = {{{latex_escape(year)}}},",
+    ]
+    if ref.doi:
+        lines.append(f"  doi = {{{ref.doi}}},")
+    elif ref.url:
+        lines.append(f"  url = {{{ref.url}}},")
+    lines.append("}")
+    return "\n".join(lines)
