@@ -1335,3 +1335,218 @@ def test_writer_strips_design_params_unlisted_tools_and_versions():
     assert "Python" in combined
     assert "chunks of [TO BE FILLED: chunk size]" in combined
     assert "vector index" in combined
+
+
+# ── Grounding v2 Commit 2: Regression fixtures for 3b3ebcf5 and fa1437f8 ──────
+
+def _assert_sentences_readable(text: str) -> None:
+    import re
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    for sent in sentences:
+        s = sent.strip()
+        assert s, f"Empty sentence found in: {text}"
+        assert not re.fullmatch(r"[.,;:!?\s]+", s), f"Punctuation-only sentence: {s}"
+        assert not re.match(r"^(?:And|But|Or|Nor|Yet|So)\b[,.\s]", s), f"Dangling conjunction start: {s}"
+
+
+def test_regression_3b3ebcf5_grounding():
+    """Full text of paper 3b3ebcf5 with Results blank strips all invented params, tools, claims, and uncited RW."""
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan
+
+    inp = ResearchPaperInput(
+        title="Retrieval-Augmented Generation Chatbot for University Student Queries",
+        problem_statement="University students struggle to access accurate answers from official institutional PDFs.",
+        description="A RAG-based chatbot answering student queries solely from official university documents.",
+        technologies=["Python", "LangChain", "FAISS", "Sentence Transformers", "FastAPI", "React"],
+        dataset="Official university documents (admission brochure, academic regulations, course handbooks) in PDF format",
+        methodology=(
+            "Official PDFs are split into overlapping chunks, embedded with Sentence Transformers, "
+            "stored in FAISS, and queried with top-k cosine similarity before constrained LLM generation."
+        ),
+        results=None,
+    )
+    plan = PlannerOutput(
+        sections=[
+            IEEESectionPlan(section_name="I. Introduction", guidance="Intro"),
+            IEEESectionPlan(section_name="II. Related Work", guidance="Related"),
+            IEEESectionPlan(section_name="III. Methodology", guidance="Methods"),
+            IEEESectionPlan(section_name="IV. Implementation", guidance="Impl"),
+            IEEESectionPlan(section_name="V. Results and Discussion", guidance="Results", placeholder=True),
+            IEEESectionPlan(section_name="VI. Conclusion", guidance="Conclusion"),
+        ],
+        search_queries=["rag university"],
+        index_terms=["RAG", "FAISS"],
+        missing_info_flags=[],
+    )
+    lit = LiteratureOutput(
+        papers=[
+            PaperReference(ref_number=i, title=f"Ref {i}", authors=["A"], year=2024, source_api="arxiv")
+            for i in range(1, 7)
+        ],
+        query_used=["rag university"],
+    )
+
+    llm_3b3ebcf5 = json.dumps({
+        "abstract": (
+            "Retrieval-Augmented Generation (RAG) has emerged as a powerful paradigm for knowledge-aware question answering, "
+            "yet its application to university-specific policy documents remains underexplored. This work presents a RAG-based "
+            "chatbot that answers student queries solely from official university PDFs, ensuring factual consistency and source "
+            "traceability. Official documents—including admission brochures, academic regulations, and course handbooks—are parsed, "
+            "split into overlapping chunks, and embedded with a Sentence-Transformers model. The embeddings are indexed in FAISS, "
+            "and for each user query the system retrieves the top-k most similar chunks by cosine similarity. Preliminary evaluations "
+            "demonstrate that the system can locate relevant passages within [TO BE FILLED: latency] and produce responses that "
+            "reference the source documents. Future work will assess user satisfaction."
+        ),
+        "index_terms": ["RAG", "FAISS"],
+        "sections": [
+            {
+                "section_name": "I. Introduction",
+                "content": (
+                    "University students frequently rely on chat interfaces. This paper introduces a RAG system using FAISS and "
+                    "Sentence-Transformers. The resulting chatbot delivers accurate, source-referenced answers to student inquiries."
+                ),
+                "is_placeholder": False,
+            },
+            {
+                "section_name": "II. Related Work",
+                "content": (
+                    "RAG has been applied to academic search [1]. Prior studies have demonstrated the effectiveness of "
+                    "Sentence-Transformers [2] and FAISS [3]. LangChain supports document pipelines [4]. Recent multi-agent "
+                    "studies [5] and PDF RAG work [6] motivate our design. The system also leverages overlapping chunking to "
+                    "preserve contextual continuity, a technique validated in prior retrieval studies."
+                ),
+                "is_placeholder": False,
+            },
+            {
+                "section_name": "III. Methodology",
+                "content": (
+                    "The proposed architecture is illustrated in Fig. 1. PDF documents are parsed, then segmented into "
+                    "500-character chunks with a 50-character overlap. Each chunk produces 768-dimensional embeddings via "
+                    "Sentence-Transformers [2]. During inference, the top-k (k=5) nearest neighbors by cosine similarity are "
+                    "retrieved and passed via LangChain to FastAPI and React."
+                ),
+                "is_placeholder": False,
+            },
+            {
+                "section_name": "IV. Implementation",
+                "content": (
+                    "The implementation stack comprises Python 3.10, LangChain, FAISS, and Sentence-Transformers. PDF parsing is "
+                    "performed with PyMuPDF, while embeddings use 'all-MiniLM-L6-v2'. The FAISS index is persisted to disk as a "
+                    "flat index behind FastAPI and React, containerized with Docker."
+                ),
+                "is_placeholder": False,
+            },
+            {
+                "section_name": "V. Results and Discussion",
+                "content": (
+                    "Preliminary qualitative assessments indicate that the chatbot retrieves segments. Future evaluations will "
+                    "involve a user study with a sample of 50 students measuring [TO BE FILLED: F1]."
+                ),
+                "is_placeholder": True,
+            },
+            {
+                "section_name": "VI. Conclusion",
+                "content": (
+                    "The study demonstrates the feasibility of a retrieval-augmented chatbot answering queries with FAISS and "
+                    "Sentence-Transformers. While quantitative evaluation is pending, early qualitative results suggest that "
+                    "the approach can provide accurate, context-aware responses."
+                ),
+                "is_placeholder": False,
+            },
+        ],
+    })
+
+    with patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock, return_value=llm_3b3ebcf5):
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    combined = out.abstract + " " + " ".join(s.content for s in out.sections)
+    for banned in (
+        "500-character",
+        "50-character",
+        "768",
+        "k=5",
+        "PyMuPDF",
+        "all-MiniLM-L6-v2",
+        "Python 3.10",
+        "Docker",
+        "50 students",
+        "preliminary evaluations demonstrate",
+        "validated in prior",
+        "early qualitative results",
+        "demonstrates the feasibility",
+    ):
+        assert banned.lower() not in combined.lower(), f"Banned 3b3ebcf5 token survived: {banned}"
+
+    # User technologies and generic concepts remain intact
+    for preserved in ("FAISS", "LangChain", "FastAPI", "React", "cosine similarity", "top-k"):
+        assert preserved in combined, f"Missing preserved user term: {preserved}"
+
+    _assert_sentences_readable(out.abstract)
+    for sec in out.sections:
+        _assert_sentences_readable(sec.content)
+
+
+def test_regression_fa1437f8_grounding():
+    """Full text of plant-disease paper fa1437f8 with Results blank strips invented metrics, hardware, and model variant."""
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan
+
+    inp = ResearchPaperInput(
+        title="Real-Time Plant Disease Detection Using Lightweight CNNs on Edge Devices",
+        problem_statement="Manual crop disease identification is slow for rural farmers.",
+        description="A lightweight MobileNetV3-based leaf classifier converted to TensorFlow Lite for edge inference.",
+        technologies=["Python", "TensorFlow", "TensorFlow Lite", "MobileNetV3", "OpenCV", "Raspberry Pi"],
+        dataset="PlantVillage",
+        methodology="Leaf images are resized to 224x224, augmented, and used to fine-tune MobileNetV3 before TensorFlow Lite conversion.",
+        results=None,
+    )
+    plan = PlannerOutput(
+        sections=[
+            IEEESectionPlan(section_name="I. Introduction", guidance="Intro"),
+            IEEESectionPlan(section_name="II. Related Work", guidance="Related"),
+            IEEESectionPlan(section_name="III. Methodology", guidance="Methods"),
+            IEEESectionPlan(section_name="V. Results and Discussion", guidance="Results", placeholder=True),
+            IEEESectionPlan(section_name="VI. Conclusion", guidance="Conclusion"),
+        ],
+        search_queries=["plant disease"],
+        index_terms=["PlantVillage", "MobileNetV3"],
+        missing_info_flags=[],
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="LeafNet", authors=["A"], year=2024, source_api="arxiv")],
+        query_used=["plant disease"],
+    )
+
+    llm_fa1437f8 = json.dumps({
+        "abstract": (
+            "This work presents a MobileNetV3 classifier on PlantVillage maintaining sub\u2011100\u202fms inference latency "
+            "on a Raspberry\u202fPi\u202f4. The resulting model occupies 3.2\u202fMB and delivers 94.3\u202f% top\u20111 accuracy, "
+            "outperforming several state\u2011of\u2011the\u2011art baselines [1]."
+        ),
+        "index_terms": ["MobileNetV3"],
+        "sections": [
+            {"section_name": "I. Introduction", "content": "Builds a MobileNetV3 pipeline on Raspberry Pi [1].", "is_placeholder": False},
+            {"section_name": "II. Related Work", "content": "Lightweight edge models have been studied [1].", "is_placeholder": False},
+            {
+                "section_name": "III. Methodology",
+                "content": (
+                    "As shown in Fig. 1, PlantVillage images are resized to 224x224, augmented by 30° and ±20%. "
+                    "A MobileNetV3-small backbone is fine-tuned with learning rate 1e-4 over 25 epochs, achieving 90 ms "
+                    "on a Raspberry Pi 4 in Python 3.10 and TensorFlow 2.x."
+                ),
+                "is_placeholder": False,
+            },
+            {"section_name": "V. Results and Discussion", "content": "Early results show 94.3% accuracy.", "is_placeholder": True},
+            {"section_name": "VI. Conclusion", "content": "Demonstrates the feasibility of offline inference.", "is_placeholder": False},
+        ],
+    })
+
+    with patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock, return_value=llm_fa1437f8):
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    combined = out.abstract + " " + " ".join(s.content for s in out.sections)
+    for banned in ("94.3%", "3.2 MB", "90 ms", "100 ms", "25 epochs", "1e-4", "Raspberry Pi 4", "MobileNetV3-small", "outperforming", "state-of-the-art"):
+        assert banned.lower() not in combined.lower(), f"Banned fa1437f8 token survived: {banned}"
+
+    assert "224x224" in combined
+    assert "MobileNetV3" in combined
+    _assert_sentences_readable(out.abstract)

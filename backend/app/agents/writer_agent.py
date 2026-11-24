@@ -112,6 +112,32 @@ _NON_TOOL_CAMELCASE = {
 _SAFE_HYPHEN_SEGMENTS = {"bit", "way", "stage", "step", "fold", "class", "layer", "shot", "hop"}
 
 
+_OUTCOME_CLAIM_PATTERNS = (
+    r"\b(?:preliminary|initial|early)\s+(?:qualitative\s+|quantitative\s+)?(?:evaluations?|assessments?|results?|findings?|experiments?|tests?)\s+(?:demonstrate|indicate|suggest|show|confirm|reveal)\b",
+    r"\b(?:early|initial)\s+(?:qualitative\s+)?results\b",
+    r"\b(?:the\s+study|these\s+results|this\s+work|overall,?\s+the\s+results)\s+demonstrates?\s+the\s+feasibility\b",
+    r"\bdemonstrates?\s+the\s+feasibility\b",
+)
+
+_UNCITED_RW_CLAIM_RE = re.compile(
+    r"\b(?:validated\s+in\s+prior|demonstrated\s+in\s+prior|shown\s+in\s+prior|validated|demonstrated|shown)\b(?![^\.]*\[\d)",
+    re.IGNORECASE,
+)
+
+
+def _sentence_has_uncited_rw_claim(sentence: str) -> bool:
+    """True if a Related Work sentence asserts 'validated'/'demonstrated'/'shown in prior' with no [n] citation."""
+    if _CITATION_EXPR_RE.search(sentence):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:validated|demonstrated)\b|\bshown\s+in\s+prior\b|\bin\s+prior\s+(?:retrieval\s+)?(?:studies|work|research|literature)\b",
+            sentence,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _is_hyphenated_model_id(token: str) -> bool:
     """Detect hyphenated model identifiers like all-MiniLM-L6-v2, MobileNetV3-small, bge-base-en."""
     norm = _norm_for_grounding(token)
@@ -797,6 +823,16 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 "[TO BE FILLED: dataset size]",
                 re.IGNORECASE,
             ),
+            (
+                r"\b\d+[-\u2010-\u2012\s]*class(?:es)?\b",
+                "[TO BE FILLED: number of classes]",
+                re.IGNORECASE,
+            ),
+            (
+                r"\b\d+(?:\.\d+)?\s*°",
+                "[TO BE FILLED: angle]",
+                0,
+            ),
             # Software/library version strings (e.g. Python 3.10, TensorFlow 2.12, TensorFlow 2.x)
             (
                 r"\b([A-Za-z][A-Za-z0-9+#._-]{1,24})\s+(?:v?\d+\.\d+(?:\.\d+)?|v?\d+\.x)\b",
@@ -860,7 +896,85 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
 
             return re.sub(r"(?<![A-Za-z0-9_.\-])\d+(?:\.\d+)?(?![A-Za-z0-9_.\-])", _num_sub, text)
 
-        def _ground_text(text: str) -> str:
+        def _strip_outcome_claims(text: str, section_role: str) -> str:
+            """When Results is blank, remove or neutralize invented outcome claims and unsupported 'accurate'/'effective' assertions."""
+            if has_results:
+                return text
+
+            sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+            cleaned: List[str] = []
+            added_eval_note = False
+
+            for sent in sentences:
+                s = sent.strip()
+                if not s:
+                    continue
+
+                is_outcome = any(re.search(p, s, re.IGNORECASE) for p in _OUTCOME_CLAIM_PATTERNS)
+                if is_outcome:
+                    if not added_eval_note:
+                        added_eval_note = True
+                        if section_role == "abstract":
+                            cleaned.append(
+                                "Experimental evaluation of system latency and accuracy remains [TO BE FILLED: experimental evaluation]."
+                            )
+                        elif section_role == "conclusion":
+                            cleaned.append(
+                                "Quantitative evaluation of the proposed architecture remains [TO BE FILLED: experimental evaluation]."
+                            )
+                        elif section_role == "results":
+                            cleaned.append(
+                                "Experimental evaluation is pending ([TO BE FILLED: quantitative evaluation])."
+                            )
+                    continue
+
+                # Neutralize ungrounded outcome adjectives like "delivers accurate" / "provide accurate" / "effective responses"
+                s = re.sub(
+                    r"\b(delivers?|provides?|offers?|produces?|obtains?|ensures?)\s+(?:highly\s+|competitive\s+)?accurate\s*,?\s*",
+                    "is designed to generate ",
+                    s,
+                    flags=re.IGNORECASE,
+                )
+                s = re.sub(
+                    r"\b(?:provide|deliver|produce|achieve|maintain)\s+(?:highly\s+|diagnostic\s+)?(?:accurate|accuracy|effective)\b",
+                    "target [TO BE FILLED: evaluation metric]",
+                    s,
+                    flags=re.IGNORECASE,
+                )
+                if section_role != "related_work":
+                    # Avoid modifying problem-statement negation phrases ("lack accurate answers", "cannot achieve")
+                    if not re.search(r"\b(?:lack|struggle|fail|cannot|without|difficult)\b", s, re.IGNORECASE):
+                        if not is_token_grounded("effective", allowed_norm, allowed_compact):
+                            s = re.sub(r"\beffective\b", "intended", s, flags=re.IGNORECASE)
+                        if not is_token_grounded("accurate", allowed_norm, allowed_compact):
+                            s = re.sub(r"\baccurate\s*,?\s*", "", s, flags=re.IGNORECASE)
+
+                cleaned.append(s)
+
+            return " ".join(cleaned)
+
+        def _clean_uncited_related_work(text: str) -> str:
+            """Remove uncited Related Work claims ('validated'/'demonstrated'/'shown in prior') that lack [n]."""
+            sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+            kept: List[str] = []
+            for sent in sentences:
+                s = sent.strip()
+                if not s:
+                    continue
+                if _sentence_has_uncited_rw_claim(s):
+                    # Try keeping only the leading architectural clause if the uncited claim follows a comma
+                    prefix_m = re.match(
+                        r"^([^,]+),\s*(?:a\s+technique\s+|which\s+has\s+been\s+|as\s+)?(?:validated|demonstrated|shown)\b.*$",
+                        s,
+                        re.IGNORECASE,
+                    )
+                    if prefix_m and len(prefix_m.group(1).split()) >= 5:
+                        kept.append(prefix_m.group(1).rstrip() + ".")
+                    continue
+                kept.append(s)
+            return " ".join(kept)
+
+        def _ground_text(text: str, section_role: str = "body") -> str:
             out = text
             for pattern, repl, fl in rules:
                 out = _replace_if_ungrounded(out, pattern, repl, flags=fl)
@@ -873,9 +987,12 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                         out,
                         flags=re.IGNORECASE,
                     )
+            out = _strip_outcome_claims(out, section_role=section_role)
+            if section_role == "related_work":
+                out = _clean_uncited_related_work(out)
             return _clean_sentence_readability(out)
 
-        clean_abstract = _ground_text(writer_output.abstract)
+        clean_abstract = _ground_text(writer_output.abstract, section_role="abstract")
         if not has_results and "[TO BE FILLED:" not in clean_abstract:
             clean_abstract = (
                 clean_abstract.rstrip()
@@ -884,9 +1001,16 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
 
         clean_sections: List[DraftSection] = []
         for sec in writer_output.sections:
-            content = _ground_text(sec.content)
+            sec_lower = sec.section_name.lower()
+            role = (
+                "results" if "result" in sec_lower
+                else "conclusion" if "conclusion" in sec_lower
+                else "related_work" if "related" in sec_lower
+                else "body"
+            )
+            content = _ground_text(sec.content, section_role=role)
             is_ph = sec.is_placeholder
-            if not has_results and "result" in sec.section_name.lower():
+            if not has_results and role == "results":
                 is_ph = True
                 if "[TO BE FILLED:" not in content:
                     content = (
