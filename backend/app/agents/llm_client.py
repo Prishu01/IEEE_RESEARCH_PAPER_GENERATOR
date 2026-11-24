@@ -69,7 +69,7 @@ async def chat_complete(
         except Exception as exc:
             is_retryable_fallback = (
                 isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError, TimeoutError))
-                or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (429, 502, 503, 504))
+                or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (413, 429, 502, 503, 504))
             )
             if is_retryable_fallback and idx < len(backends) - 1:
                 next_name = backends[idx + 1][0]
@@ -236,7 +236,7 @@ async def _groq_complete(
     try:
         data = await _post(effective_tokens)
     except httpx.HTTPStatusError as exc:
-        if effective_tokens > 4096 and _is_max_tokens_error(exc):
+        if effective_tokens > 4096 and (_is_max_tokens_error(exc) or exc.response.status_code == 413):
             logger.warning("Groq rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc)
             data = await _post(4096)
         else:
