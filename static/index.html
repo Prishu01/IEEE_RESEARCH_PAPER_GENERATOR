@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IEEE Paper Generator – Multi-Agent AI</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+<!-- ── Navigation ─────────────────────────────────────────────────────────── -->
+<nav class="navbar">
+  <div class="nav-brand">
+    <span class="nav-icon">📄</span>
+    <span>IEEE Paper Generator</span>
+  </div>
+  <div class="nav-links">
+    <a href="index.html" class="active">Generate</a>
+    <a href="history.html">History</a>
+    <a href="#about">About</a>
+  </div>
+</nav>
+
+<!-- ── Hero ───────────────────────────────────────────────────────────────── -->
+<header class="hero">
+  <h1>Multi-Agent IEEE Research Paper Generator</h1>
+  <p>Describe your project. Our AI pipeline plans, searches real literature,
+     drafts, formats, and reviews your paper — in IEEE format, with verified citations.</p>
+  <div class="pipeline-badges">
+    <span class="badge">🧠 Planner</span>
+    <span class="arrow">→</span>
+    <span class="badge">🔍 Literature</span>
+    <span class="arrow">→</span>
+    <span class="badge">✍️ Writer</span>
+    <span class="arrow">→</span>
+    <span class="badge">📐 Formatter</span>
+    <span class="arrow">→</span>
+    <span class="badge">✅ Reviewer</span>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- ── Input Form ──────────────────────────────────────────────────────── -->
+  <section class="card" id="form-section">
+    <h2>Project Details</h2>
+    <p class="hint">All fields marked <span class="req">*</span> are required. The more detail you provide, the better the generated paper.</p>
+
+    <!-- Validation error banner -->
+    <div id="form-error" class="form-error hidden" role="alert">
+      ⚠️ Please fill in all required fields highlighted below.
+    </div>
+
+    <form id="paperForm" novalidate>
+
+      <div class="field">
+        <label for="title">Paper / Project Title <span class="req">*</span></label>
+        <input type="text" id="title" name="title"
+               placeholder="e.g. Automated Plant Disease Detection Using Deep Learning"
+               minlength="5" maxlength="300" required />
+        <span class="field-hint">5–300 characters</span>
+      </div>
+
+      <div class="field">
+        <label for="problem_statement">Problem Statement <span class="req">*</span></label>
+        <textarea id="problem_statement" name="problem_statement" rows="3"
+                  placeholder="Describe the problem your research addresses…"
+                  required minlength="20"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="description">Project Description <span class="req">*</span></label>
+        <textarea id="description" name="description" rows="4"
+                  placeholder="Background, motivation, and objectives of your research…"
+                  required minlength="20"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="technologies">Technologies / Frameworks / Algorithms <span class="req">*</span></label>
+        <input type="text" id="technologies" name="technologies"
+               placeholder="Python, TensorFlow, ResNet-50, Random Forest (comma-separated)" required />
+        <span class="field-hint">Enter as comma-separated values</span>
+      </div>
+
+      <div class="field">
+        <label for="methodology">Methodology <span class="req">*</span></label>
+        <textarea id="methodology" name="methodology" rows="4"
+                  placeholder="Describe your experimental design, model architecture, evaluation metrics…"
+                  required minlength="20"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="dataset">Dataset <span class="optional">(optional)</span></label>
+        <input type="text" id="dataset" name="dataset"
+               placeholder="e.g. PlantVillage dataset, 54,305 images, 38 classes" />
+      </div>
+
+      <div class="field">
+        <label for="results">Results / Findings <span class="optional">(optional)</span></label>
+        <textarea id="results" name="results" rows="3"
+                  placeholder="If experiments are complete, share key results (accuracy, F1, etc.). Leave blank for a placeholder."></textarea>
+      </div>
+
+      <div class="field">
+        <label for="author_names">Author Name(s) <span class="optional">(optional)</span></label>
+        <input type="text" id="author_names" name="author_names"
+               placeholder="e.g. Rishu Pandey, Jane Doe" />
+      </div>
+
+      <div class="field">
+        <label for="affiliation">Affiliation <span class="optional">(optional)</span></label>
+        <input type="text" id="affiliation" name="affiliation"
+               placeholder="e.g. Dept. of Computer Science, XYZ University" />
+      </div>
+
+      <div class="field">
+        <label for="target_venue">Target Venue <span class="optional">(optional)</span></label>
+        <input type="text" id="target_venue" name="target_venue"
+               placeholder="e.g. IEEE ICASSP 2027, IEEE Access" />
+      </div>
+
+      <button type="submit" class="btn btn-primary" id="generateBtn">
+        <span id="btnText">🚀 Generate Paper</span>
+        <span id="btnSpinner" class="spinner hidden"></span>
+      </button>
+    </form>
+  </section>
+
+  <!-- ── Progress Bar ────────────────────────────────────────────────────── -->
+  <section class="card hidden" id="progress-section">
+    <h2>Generation Progress</h2>
+    <div class="pipeline-steps">
+      <div class="step" id="step-planning">
+        <div class="step-icon">🧠</div>
+        <div class="step-label">Planning</div>
+        <div class="step-status">waiting</div>
+      </div>
+      <div class="step-connector"></div>
+      <div class="step" id="step-literature">
+        <div class="step-icon">🔍</div>
+        <div class="step-label">Literature</div>
+        <div class="step-status">waiting</div>
+      </div>
+      <div class="step-connector"></div>
+      <div class="step" id="step-writing">
+        <div class="step-icon">✍️</div>
+        <div class="step-label">Writing</div>
+        <div class="step-status">waiting</div>
+      </div>
+      <div class="step-connector"></div>
+      <div class="step" id="step-diagram">
+        <div class="step-icon">📊</div>
+        <div class="step-label">Diagram</div>
+        <div class="step-status">waiting</div>
+      </div>
+      <div class="step-connector"></div>
+      <div class="step" id="step-formatting">
+        <div class="step-icon">📐</div>
+        <div class="step-label">Formatting</div>
+        <div class="step-status">waiting</div>
+      </div>
+      <div class="step-connector"></div>
+      <div class="step" id="step-reviewing">
+        <div class="step-icon">✅</div>
+        <div class="step-label">Reviewing</div>
+        <div class="step-status">waiting</div>
+      </div>
+    </div>
+    <div id="stage-log" class="stage-log"></div>
+  </section>
+
+  <!-- ── Result ─────────────────────────────────────────────────────────── -->
+  <section class="card hidden" id="result-section">
+    <div class="result-header">
+      <h2 id="result-title">Generated Paper</h2>
+      <div class="download-buttons">
+        <a id="download-docx" class="btn btn-secondary hidden" href="#" download>⬇ Download DOCX</a>
+        <a id="download-latex" class="btn btn-secondary hidden" href="#" download>⬇ Download LaTeX</a>
+      </div>
+    </div>
+
+    <!-- Abstract -->
+    <div class="paper-section">
+      <h3>Abstract</h3>
+      <p id="paper-abstract" class="paper-text"></p>
+    </div>
+
+    <!-- Index Terms -->
+    <div class="paper-section">
+      <h3>Index Terms</h3>
+      <p id="paper-terms" class="paper-text index-terms"></p>
+    </div>
+
+    <!-- Diagram Preview (Fig. 1) -->
+    <div class="paper-section hidden" id="diagram-container">
+      <h3>System Architecture (Fig. 1)</h3>
+      <div class="diagram-preview-box" style="text-align: center; margin: 16px 0;">
+        <img id="diagram-img" src="" alt="System Architecture Diagram" style="max-width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; background: #fff;" />
+        <p id="diagram-caption" class="paper-text" style="font-weight: 500; font-size: 0.9rem; margin-top: 8px; color: #4b5563;"></p>
+        <button type="button" id="remove-diagram-btn" class="btn btn-secondary" style="margin-top: 8px; font-size: 0.85rem; padding: 6px 12px; color: #dc2626; border-color: #fca5a5;">🗑️ Remove diagram</button>
+      </div>
+    </div>
+
+    <!-- Body sections -->
+    <div id="paper-sections"></div>
+
+    <!-- References -->
+    <div class="paper-section">
+      <h3>References</h3>
+      <ol id="paper-references" class="reference-list"></ol>
+    </div>
+
+    <!-- Reviewer report -->
+    <div class="paper-section" id="reviewer-section">
+      <h3>Reviewer Report</h3>
+      <div id="reviewer-report"></div>
+    </div>
+  </section>
+
+  <!-- ── About ──────────────────────────────────────────────────────────── -->
+  <section class="card" id="about">
+    <h2>About This System</h2>
+    <p>This tool implements a five-agent pipeline defined in the project PRD:</p>
+    <table class="about-table">
+      <thead>
+        <tr><th>Agent</th><th>Responsibility</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>🧠 Planner</td><td>Maps user input to the IEEE structure; generates search queries</td></tr>
+        <tr><td>🔍 Literature</td><td>Queries Semantic Scholar, arXiv, CrossRef, OpenAlex for real papers</td></tr>
+        <tr><td>✍️ Writer</td><td>Drafts each section using only verified sources — no fabrication</td></tr>
+        <tr><td>📐 Formatter</td><td>Produces IEEE-formatted DOCX and IEEEtran LaTeX output</td></tr>
+        <tr><td>✅ Reviewer</td><td>Validates citation consistency and section completeness</td></tr>
+      </tbody>
+    </table>
+    <p class="disclaimer">⚠️ This tool produces an AI-assisted first draft. You must review, edit, and verify all content — especially citations — before any submission.</p>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <p>IEEE Research Paper Generator · Major Project-I (AD-706) · Session July–December 2026</p>
+  <p>Built by Rishu Pandey (0187AS231046) · Guided by Dr. Vasima Khan &amp; Prof. Sonali Zunke</p>
+</footer>
+
+<script src="js/main.js"></script>
+</body>
+</html>

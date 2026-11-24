@@ -1,0 +1,138 @@
+/**
+ * paperApi.js — API service layer for the IEEE Paper Generator
+ * Connects to the FastAPI backend via Vite's proxy (or directly).
+ */
+
+const API_BASE = '/papers';
+
+/**
+ * Validate paper input against the backend schema.
+ * POST /papers/validate
+ * @param {object} payload - ResearchPaperInput fields
+ * @returns {Promise<{ok: boolean, data: object, errors: string[]}>}
+ */
+export async function validatePaper(payload) {
+  try {
+    const res = await fetch(`${API_BASE}/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      return { ok: true, data, errors: [] };
+    }
+
+    // FastAPI validation error (422) or other HTTP error
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      return {
+        ok: false, data: null,
+        errors: [`Backend unreachable (HTTP ${res.status}). Make sure the FastAPI server is running: cd backend && uvicorn main:app --reload --port 8000`],
+      };
+    }
+
+    let errorDetail = `Server error ${res.status}`;
+    try {
+      const err = await res.json();
+      if (Array.isArray(err.detail)) {
+        // Pydantic validation errors
+        const msgs = err.detail.map(e => {
+          const field = e.loc?.slice(1).join(' → ') || 'field';
+          return `${field}: ${e.msg}`;
+        });
+        return { ok: false, data: null, errors: msgs };
+      }
+      errorDetail = typeof err.detail === 'string' ? err.detail : JSON.stringify(err.detail);
+    } catch (_) { /* fallback to status text */ }
+
+    return { ok: false, data: null, errors: [errorDetail] };
+  } catch (err) {
+    // Network error
+    return {
+      ok: false,
+      data: null,
+      errors: [`Network error: ${err.message}. Is the backend running at port 8000?`],
+    };
+  }
+}
+
+/**
+ * Stream paper generation via SSE.
+ * POST /papers/generate — returns a StreamingResponse of SSE events.
+ *
+ * @param {object} payload - ResearchPaperInput fields
+ * @param {function} onEvent - called with each parsed SSE event object
+ * @param {function} onError - called with an error string
+ * @returns {Promise<void>}
+ */
+export async function generatePaperStream(payload, onEvent, onError) {
+  try {
+    const res = await fetch(`${API_BASE}/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      let msg = `Server error ${res.status}`;
+      try {
+        const err = await res.json();
+        msg = err.detail || msg;
+      } catch (_) {}
+      onError(msg);
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop(); // keep trailing incomplete line
+
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          const raw = line.slice(6).trim();
+          if (!raw) continue;
+          try {
+            onEvent(JSON.parse(raw));
+          } catch (ex) {
+            console.warn('SSE parse error:', ex, raw);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    onError(`Network error: ${err.message}`);
+  }
+}
+
+/**
+ * Build the JSON payload from form state.
+ * Converts technologies string to array, nullifies empty optional fields.
+ */
+export function buildPayload(form) {
+  const technologies = (form.technologies || '')
+    .split(',')
+    .map(t => t.trim())
+    .filter(Boolean);
+
+  return {
+    title:             form.title,
+    problem_statement: form.problem_statement,
+    description:       form.description,
+    technologies,
+    methodology:       form.methodology,
+    dataset:           form.dataset?.trim() || null,
+    results:           form.results?.trim() || null,
+    target_venue:      form.target_venue?.trim() || null,
+    author_names:      form.author_names?.trim() || null,
+    affiliation:       form.affiliation?.trim() || null,
+  };
+}

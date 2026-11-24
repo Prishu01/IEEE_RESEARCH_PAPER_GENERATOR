@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Paper History – IEEE Paper Generator</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+<nav class="navbar">
+  <div class="nav-brand">
+    <span class="nav-icon">📄</span>
+    <span>IEEE Paper Generator</span>
+  </div>
+  <div class="nav-links">
+    <a href="index.html">Generate</a>
+    <a href="history.html" class="active">History</a>
+  </div>
+</nav>
+
+<main class="container">
+  <section class="card">
+    <h2>Generated Papers History</h2>
+    <p class="hint">Papers are stored in MongoDB. If the database is unavailable, history will be empty.</p>
+
+    <div id="history-loading" class="loading-msg">Loading history…</div>
+    <div id="history-empty" class="hidden empty-msg">No papers generated yet. <a href="index.html">Generate your first paper →</a></div>
+
+    <table class="history-table hidden" id="history-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Title</th>
+          <th>Created</th>
+          <th>Downloads</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="history-body"></tbody>
+    </table>
+  </section>
+</main>
+
+<footer class="footer">
+  <p>IEEE Research Paper Generator · Major Project-I (AD-706)</p>
+</footer>
+
+<script src="js/history.js"></script>
+</body>
+</html>

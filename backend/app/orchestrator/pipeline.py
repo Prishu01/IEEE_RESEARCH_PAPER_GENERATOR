@@ -1,0 +1,254 @@
+"""
+Orchestrator / Pipeline Controller
+────────────────────────────────────
+Runs the 5 agents in order, logs every stage, and yields SSE-friendly
+progress events so the frontend can display a live status bar.
+
+Usage (async generator):
+    async for event in run_pipeline(paper_input):
+        # event is a dict: {"stage": str, "status": str, "data": ...}
+"""
+
+from __future__ import annotations
+
+import uuid
+import asyncio
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import AsyncGenerator, Any, Dict, Optional
+
+from app.schemas.paper import (
+    ResearchPaperInput,
+    GeneratedPaperResponse,
+)
+from app.agents.planner_agent import PlannerAgent
+from app.agents.literature_agent import LiteratureAgent
+from app.agents.writer_agent import WriterAgent
+from app.agents.diagram_agent import DiagramAgent
+from app.agents.formatter_agent import FormatterAgent
+from app.agents.reviewer_agent import ReviewerAgent
+from app.diagrams import render
+from app.core.database import get_db
+
+logger = logging.getLogger(__name__)
+
+# Stage names
+STAGE_PLANNING    = "planning"
+STAGE_LITERATURE  = "literature"
+STAGE_WRITING     = "writing"
+STAGE_DIAGRAM     = "diagram"
+STAGE_FORMATTING  = "formatting"
+STAGE_REVIEWING   = "reviewing"
+STAGE_DONE        = "done"
+STAGE_ERROR       = "error"
+
+# Ordered pipeline steps
+STEPS = [
+    STAGE_PLANNING,
+    STAGE_LITERATURE,
+    STAGE_WRITING,
+    STAGE_DIAGRAM,
+    STAGE_FORMATTING,
+    STAGE_REVIEWING,
+]
+
+# Per-stage timeouts (seconds) — generous for free-tier LLM APIs
+_TIMEOUT = {
+    STAGE_PLANNING:   300,   # LLM call
+    STAGE_LITERATURE: 90,    # 4 API calls in parallel
+    STAGE_WRITING:    600,   # large LLM call — 6000 tokens on free tier
+    STAGE_DIAGRAM:    60,    # diagram LLM & render
+    STAGE_FORMATTING: 30,    # file I/O only
+    STAGE_REVIEWING:  15,    # pure logic
+}
+
+
+async def run_pipeline(
+    paper_input: ResearchPaperInput,
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """
+    Async generator that yields progress dicts and finally the full result.
+
+    Each yielded dict:
+      { "stage": str, "status": "started"|"completed"|"error", "data": any }
+
+    The final event has stage="done" and data = GeneratedPaperResponse dict.
+    """
+    paper_id = str(uuid.uuid4())
+    logger.info("Pipeline started | paper_id=%s", paper_id)
+
+    planner   = PlannerAgent()
+    lit_agent = LiteratureAgent()
+    writer    = WriterAgent()
+    diagram_agent = DiagramAgent()
+    formatter = FormatterAgent()
+    reviewer  = ReviewerAgent()
+
+    try:
+        # ── 1. Planner ────────────────────────────────────────────────────────
+        yield _event(STAGE_PLANNING, "started")
+        plan = await _timed(
+            planner.run(paper_input),
+            STAGE_PLANNING,
+        )
+        yield _event(STAGE_PLANNING, "completed", {
+            "sections":            [s.section_name for s in plan.sections],
+            "search_queries":      plan.search_queries,
+            "missing_info_flags":  plan.missing_info_flags,
+            "index_terms":         plan.index_terms,
+        })
+
+        # ── 2. Literature ─────────────────────────────────────────────────────
+        yield _event(STAGE_LITERATURE, "started")
+        literature = await _timed(
+            lit_agent.run(plan.search_queries),
+            STAGE_LITERATURE,
+        )
+        yield _event(STAGE_LITERATURE, "completed", {
+            "paper_count": len(literature.papers),
+            "references": [
+                {"ref_number": p.ref_number, "title": p.title, "year": p.year, "source": p.source_api}
+                for p in literature.papers
+            ],
+        })
+
+        # ── 3. Writer ─────────────────────────────────────────────────────────
+        yield _event(STAGE_WRITING, "started")
+        draft = await _timed(
+            writer.run(paper_input, plan, literature),
+            STAGE_WRITING,
+        )
+        yield _event(STAGE_WRITING, "completed", {
+            "sections_drafted":    len(draft.sections),
+            "abstract_word_count": len(draft.abstract.split()),
+        })
+
+        # ── 3b. Diagram ────────────────────────────────────────────────────────
+        yield _event(STAGE_DIAGRAM, "started")
+        figure_info: Optional[Dict[str, Any]] = None
+        try:
+            diag_spec = await _timed(
+                diagram_agent.run(paper_input),
+                STAGE_DIAGRAM,
+            )
+            if diag_spec:
+                fig_filename = f"{paper_id}_fig1.png"
+                project_root = Path(__file__).resolve().parents[3]
+                data_fig_dir = project_root / "data" / "figures"
+                data_fig_dir.mkdir(parents=True, exist_ok=True)
+                data_fig_path = data_fig_dir / fig_filename
+
+                rendered_png = render(diag_spec, data_fig_path)
+                if rendered_png and Path(rendered_png).exists():
+                    figure_info = {
+                        "id": diag_spec.get("id", "fig1"),
+                        "caption": diag_spec.get("caption", "System Architecture Overview"),
+                        "image_path": str(data_fig_path),
+                        "url": f"/figures/{fig_filename}",
+                    }
+                    logger.info(
+                        "Diagram generated and saved to data/figures/%s | caption: %s",
+                        fig_filename,
+                        figure_info["caption"],
+                    )
+                else:
+                    logger.warning("Diagram render did not output file: continuing without figure image.")
+            else:
+                logger.warning("Diagram specification generation returned None.")
+        except Exception as exc:
+            logger.warning("Diagram generation failed: %s", exc)
+
+        yield _event(STAGE_DIAGRAM, "completed", figure_info or {"skipped": True})
+
+        # ── 4. Formatter ──────────────────────────────────────────────────────
+        yield _event(STAGE_FORMATTING, "started")
+        file_paths = await _timed(
+            formatter.run(
+                paper_id=paper_id,
+                title=paper_input.title,
+                writer_output=draft,
+                literature=literature,
+                author_names=paper_input.author_names,
+                affiliation=paper_input.affiliation,
+                figure=figure_info,
+            ),
+            STAGE_FORMATTING,
+        )
+        yield _event(STAGE_FORMATTING, "completed", {"files": list(file_paths.keys())})
+
+        # ── 5. Reviewer ───────────────────────────────────────────────────────
+        yield _event(STAGE_REVIEWING, "started")
+        review = await _timed(
+            reviewer.run(draft, literature, figure=figure_info),
+            STAGE_REVIEWING,
+        )
+        yield _event(STAGE_REVIEWING, "completed", {
+            "passed":        review.passed,
+            "warning_count": len(review.warnings),
+            "warnings":      [{"severity": w.severity, "message": w.message} for w in review.warnings],
+        })
+
+        # ── Build final response ──────────────────────────────────────────────
+        docx_url  = f"/papers/download/{paper_id}/docx"
+        latex_url = f"/papers/download/{paper_id}/latex"
+
+        response = GeneratedPaperResponse(
+            paper_id=paper_id,
+            title=paper_input.title,
+            abstract=draft.abstract,
+            index_terms=draft.index_terms,
+            sections=draft.sections,
+            references=literature.papers,
+            reviewer_report=review,
+            docx_url=docx_url,
+            latex_url=latex_url,
+            figure=figure_info,
+        )
+
+        await _save_to_db(paper_id, paper_input.title, response)
+
+        logger.info("Pipeline completed | paper_id=%s", paper_id)
+        yield _event(STAGE_DONE, "completed", response.model_dump())
+
+    except asyncio.TimeoutError as exc:
+        msg = str(exc)
+        logger.error("Pipeline timeout | paper_id=%s | %s", paper_id, msg)
+        yield _event(STAGE_ERROR, "error", {"message": f"Stage timed out: {msg}"})
+    except Exception as exc:
+        logger.exception("Pipeline error | paper_id=%s | %s", paper_id, exc)
+        yield _event(STAGE_ERROR, "error", {"message": str(exc)})
+
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+def _event(stage: str, status: str, data: Any = None) -> Dict[str, Any]:
+    return {"stage": stage, "status": status, "data": data}
+
+
+async def _timed(coro, stage: str):
+    """Run coro with per-stage timeout. Raises asyncio.TimeoutError on breach."""
+    timeout = _TIMEOUT.get(stage, 120)
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout)
+    except asyncio.TimeoutError:
+        raise asyncio.TimeoutError(f"'{stage}' exceeded {timeout}s timeout")
+
+
+async def _save_to_db(paper_id: str, title: str, response: GeneratedPaperResponse) -> None:
+    db = get_db()
+    if db is None:
+        logger.debug("MongoDB not available – skipping history save.")
+        return
+    try:
+        doc = {
+            "_id": paper_id,
+            "title": title,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "paper": response.model_dump(),
+        }
+        # upsert so a duplicate paper_id never crashes the save
+        await db["papers"].replace_one({"_id": paper_id}, doc, upsert=True)
+        logger.info("Saved paper %s to MongoDB.", paper_id)
+    except Exception as exc:
+        logger.warning("Failed to save to MongoDB: %s", exc)

@@ -1,0 +1,398 @@
+% ============================================================
+%  Multi-Agent IEEE Research Paper Generator — Conference Paper
+%  IEEE format: \documentclass[conference]{IEEEtran}
+%  Generated from actual project source code and PRD
+%  Session: July–December 2026 | Major Project-I (AD-706)
+% ============================================================
+
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{url}
+
+\begin{document}
+
+% ------------------------------------------------------------
+%  TITLE
+% ------------------------------------------------------------
+\title{Design and Development of a Multi-Agent System for
+       Automated IEEE Research Paper Generation}
+
+% ------------------------------------------------------------
+%  AUTHORS
+%  NOTE: Only Rishu Pandey is named in the project files.
+%        Fill in your co-authors below (slots 2–4).
+% ------------------------------------------------------------
+\author{
+  \IEEEauthorblockN{Rishu Pandey\IEEEauthorrefmark{1},
+                    [Author 2]\IEEEauthorrefmark{1},
+                    [Author 3]\IEEEauthorrefmark{1},
+                    [Author 4]\IEEEauthorrefmark{1}}
+  \IEEEauthorblockA{\IEEEauthorrefmark{1}%
+    Department of [Your Department]\\
+    [Your Institution Name], [City], India\\
+    Enrollment No.\ 0187AS231046 (R.~Pandey)\\
+    \textit{Project Coordinators: Dr.\ Vasima Khan, Prof.\ Sonali Zunke}}
+}
+
+\maketitle
+
+% ------------------------------------------------------------
+%  ABSTRACT
+% ------------------------------------------------------------
+\begin{abstract}
+Producing a well-structured research paper in IEEE format demands a thorough
+understanding of academic conventions, access to relevant prior work, and
+significant time investment in formatting and citation management. Engineering
+students and early-career researchers frequently struggle to transform a
+completed project into a publishable draft. This paper presents a multi-agent
+web-based system that automates the end-to-end generation of IEEE-format
+research paper drafts from plain-language project descriptions. The system
+orchestrates a pipeline of five specialised agents: a Planner Agent that maps
+user-supplied project information onto the IEEE section structure and produces
+academic search queries, a Literature Agent that retrieves real and verifiable
+papers from Semantic Scholar, arXiv, CrossRef, and OpenAlex, a Writer Agent
+that drafts each section using only the user input and the retrieved citation
+pool, a Formatter Agent that exports the draft as a Microsoft Word document and
+an IEEEtran LaTeX source file, and a Reviewer Agent that validates citation
+consistency and section completeness. The backend is implemented in Python using
+the FastAPI framework with asynchronous Server-Sent Event streaming so that
+generation progress is displayed to the user in real time. The system is
+designed as a drafting assistant rather than an authorship replacement tool, and
+all output is explicitly labelled as an AI-assisted first draft requiring human
+review before submission.
+\end{abstract}
+
+% ------------------------------------------------------------
+%  INDEX TERMS
+% ------------------------------------------------------------
+\begin{IEEEkeywords}
+multi-agent systems, large language models, automated academic writing,
+IEEE paper generation, literature retrieval, natural language processing
+\end{IEEEkeywords}
+
+% ============================================================
+%  SECTION I — INTRODUCTION
+% ============================================================
+\section{Introduction}
+
+Writing a research paper in Institute of Electrical and Electronics Engineers
+(IEEE) conference format is a multi-step cognitive task that requires an author
+to (i) understand standard section conventions, (ii) locate and correctly cite
+relevant prior art, and (iii) apply precise typographic rules such as
+two-column layout, Roman-numeral section numbering, and numbered in-text
+citations. Students and early-career researchers who have completed a technical
+project often possess the underlying results and ideas but lack the domain
+knowledge required to translate those contributions into a publishable
+manuscript efficiently.
+
+General-purpose large language models (LLMs) can produce fluent academic prose,
+but a single model call cannot reliably handle planning, literature retrieval,
+structured drafting, and citation validation simultaneously. Moreover,
+unrestricted LLM use frequently yields fabricated references and invented
+experimental results—a critical academic-integrity concern [1], [2].
+
+This work describes a five-stage automated pipeline in which each stage is
+delegated to a specialised software agent. The pipeline accepts a structured
+description of the user's project and produces an IEEE-compliant draft with
+real, API-verified citations. The system is intentionally scoped as a drafting
+assistant: it provides a structured first draft that the author must review,
+edit, and verify before any submission. The output is clearly labelled as
+AI-assisted, and no experimental results are invented when the user does not
+supply them.
+
+The remainder of this paper is structured as follows. Section~II surveys related
+work. Section~III describes the system methodology and architecture.
+Section~IV details the implementation. Section~V presents results and
+discussion. Section~VI concludes the paper.
+
+% ============================================================
+%  SECTION II — RELATED WORK
+% ============================================================
+\section{Related Work}
+
+\subsection{Large Language Models for Text Generation}
+
+The emergence of transformer-based language models [3] has substantially
+advanced the quality of automatically generated text. Models such as GPT-3 [1]
+demonstrated that few-shot prompting enables a single model to perform a wide
+variety of natural-language tasks without task-specific fine-tuning.
+Subsequent work showed that instruction-tuned variants follow structured output
+formats more reliably [REF NEEDED: instruction tuning, RLHF]. However, applying
+a single LLM call to a complex, multi-constraint task such as IEEE paper
+generation remains unreliable because the model must simultaneously reason about
+structure, content, and citations.
+
+\subsection{Multi-Agent Systems}
+
+Multi-agent systems (MASs) decompose complex problems into subtasks handled by
+autonomous, interacting agents [4]. Recent frameworks such as AutoGen [REF
+NEEDED: Wu et al., AutoGen 2023] and CrewAI [REF NEEDED: CrewAI framework] have
+made it practical to orchestrate LLM-backed agents in software pipelines.
+Compared to single-model approaches, agent pipelines allow specialisation,
+independent testability, and graceful error recovery at each stage.
+
+\subsection{Academic Writing Assistance}
+
+Tools such as Semantic Scholar [5] provide programmatic access to metadata for
+millions of academic papers. Retrieval-augmented generation (RAG) [6]
+demonstrates that grounding LLM output in retrieved documents reduces
+hallucination and improves factual accuracy. The system described in this paper
+applies a RAG-inspired design specifically to academic citation management,
+restricting the writer agent's citation pool to references returned by four
+academic APIs.
+
+\subsection{Automated Document Formatting}
+
+Prior work on automated IEEE formatting has focused on post-hoc conversion of
+plain text into structured formats using rule-based or template-based systems
+[REF NEEDED: LaTeX formatting automation]. The present system integrates
+formatting as a dedicated pipeline stage, producing both a DOCX file via
+\texttt{python-docx} and a compilable IEEEtran LaTeX source.
+
+% ============================================================
+%  SECTION III — METHODOLOGY
+% ============================================================
+\section{Methodology}
+
+\subsection{System Overview}
+
+The system follows a sequential five-agent pipeline controlled by an
+asynchronous orchestrator. Fig.~1 illustrates the data flow.
+
+\begin{figure}[htbp]
+  \centering
+  % \includegraphics[width=\linewidth]{pipeline_diagram.pdf}
+  \textit{[Insert pipeline architecture diagram here — Fig. 1]}
+  \caption{Multi-agent pipeline: Planner~$\rightarrow$ Literature~$\rightarrow$
+           Writer~$\rightarrow$ Formatter~$\rightarrow$ Reviewer.}
+  \label{fig:pipeline}
+\end{figure}
+
+\subsection{Agent Roles}
+
+\textbf{Planner Agent.}
+The Planner Agent receives the user's structured project description and maps
+it onto the eleven standard IEEE conference sections: Title, Abstract, Index
+Terms, Introduction, Related Work, Methodology, Implementation, Results and
+Discussion, Conclusion, Future Work, and References. For each section, the agent
+produces a short guidance note and a boolean placeholder flag indicating whether
+the user supplied sufficient information. The agent also generates five to eight
+academic search queries derived from the project title, technology stack, and
+problem statement. The Planner Agent interacts with the configured LLM backend
+at a temperature of 0.2 and a maximum output of 1,500 tokens to ensure
+structured, low-creativity output.
+
+\textbf{Literature Agent.}
+The Literature Agent executes all search queries concurrently across four
+academic application programming interfaces (APIs): Semantic Scholar, arXiv,
+CrossRef, and OpenAlex. For each query and each API, up to three papers are
+retrieved, yielding a raw pool of up to $Q \times 4 \times 3$ candidates, where
+$Q$ is the number of queries. The agent then deduplicates results using
+a composite key—the Digital Object Identifier (DOI) when available, or an
+MD5 hash of the normalised title otherwise—and ranks the surviving papers by a
+heuristic score that rewards the presence of a DOI (+3), a publication year
+after 2017 (+2), a non-empty author list (+1), and a known venue name (+1). The
+top fifteen papers by score form the verified citation pool.
+
+\textbf{Writer Agent.}
+The Writer Agent receives the user's project information, the section plan from
+the Planner Agent, and the citation pool from the Literature Agent. It is
+instructed via a system prompt to draft every section in formal academic English,
+to use only citation numbers present in the verified pool, and to insert the
+placeholder text \textit{[Insert experimental results here]} wherever the user
+did not supply the relevant data. The agent operates at temperature 0.4 with a
+maximum of 6,000 output tokens. A repair routine recovers partially generated
+sections from truncated JSON responses using targeted regular-expression
+extraction.
+
+\textbf{Formatter Agent.}
+The Formatter Agent converts the structured writer output into two files stored
+on the server under a UUID-named directory: (i) a DOCX file produced using the
+\texttt{python-docx} library, with IEEE-appropriate font sizes, margins, bold
+section headings, and bold in-text citations; and (ii) a LaTeX source file that
+uses the \texttt{IEEEtran} document class with the \texttt{[conference]} option.
+Special LaTeX characters in the text are escaped via a single-pass character map
+to avoid double-escaping.
+
+\textbf{Reviewer Agent.}
+The Reviewer Agent performs three deterministic validation checks without
+invoking an LLM. First, it extracts all bracketed citation numbers from the
+combined abstract and body text using a regular expression that handles
+comma-separated lists and hyphen-delimited ranges, then flags any citation
+numbers that are absent from the reference pool (error) and any pool entries
+never cited in the text (informational). Second, it verifies that all mandatory
+sections—Abstract, Introduction, Related Work, Methodology, Results, and
+Conclusion—are present and non-empty. Third, it issues a warning for any section
+flagged as a placeholder. The output is a structured report of warnings
+classified by severity: \textit{error}, \textit{warning}, or \textit{info}.
+
+\subsection{LLM Backend Selection}
+
+The system supports three LLM providers selected in priority order at runtime:
+Groq (primary, using the OpenAI-compatible REST API), Google Gemini (fallback),
+and OpenAI (tertiary). The active backend is determined by the first API key
+that passes a non-placeholder validation check at startup. Rate-limited (HTTP
+429) responses trigger an exponential back-off retry with up to three attempts
+and a base delay of five seconds.
+
+% ============================================================
+%  SECTION IV — IMPLEMENTATION
+% ============================================================
+\section{Implementation}
+
+\subsection{Technology Stack}
+
+The backend is implemented in Python~3 using the FastAPI web framework [REF
+NEEDED: FastAPI documentation] with the Uvicorn ASGI server. All agent methods
+are defined as \texttt{async} coroutines, enabling concurrent literature
+retrieval and non-blocking LLM calls. Table~I summarises the technology stack.
+
+\begin{table}[htbp]
+  \caption{System Technology Stack}
+  \label{tab:stack}
+  \begin{tabular}{ll}
+    \hline
+    \textbf{Layer} & \textbf{Technology} \\
+    \hline
+    Web framework      & FastAPI 0.115 + Uvicorn 0.34 \\
+    Data validation    & Pydantic v2 + pydantic-settings \\
+    HTTP client        & httpx 0.28 (async) \\
+    LLM (primary)      & Groq REST API \\
+    LLM (fallback)     & Google Gemini (google-genai SDK) \\
+    Document export    & python-docx, IEEEtran LaTeX \\
+    Database           & MongoDB 7 via Motor 3.7 (async) \\
+    Literature APIs    & Semantic Scholar, arXiv, CrossRef, OpenAlex \\
+    Frontend           & HTML5, CSS3, Vanilla JavaScript \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\subsection{API Design}
+
+The backend exposes a RESTful API under the \texttt{/papers} prefix. Paper
+generation is triggered by a \texttt{POST /papers/generate} request and streams
+progress to the browser via Server-Sent Events (SSE). Each event carries a JSON
+payload of the form
+\texttt{\{"stage": \textit{str}, "status": \textit{str}, "data": \textit{any}\}},
+allowing the frontend to update a five-step progress indicator labelled Planning,
+Literature, Writing, Formatting, and Reviewing in real time. A 
+\texttt{GET /papers/download/\{id\}/docx} endpoint and a
+\texttt{GET /papers/download/\{id\}/latex} endpoint serve the generated files
+for download.
+
+\subsection{Per-Stage Timeouts}
+
+Each pipeline stage executes inside an \texttt{asyncio.wait\_for} call with
+a stage-specific timeout: 300~s for Planning, 90~s for Literature retrieval,
+600~s for Writing, 30~s for Formatting, and 15~s for Reviewing. A timeout
+exception is caught by the orchestrator, which emits a final SSE event with
+\texttt{stage="error"} to notify the client.
+
+\subsection{Database and History}
+
+Generated papers are persisted to a MongoDB collection named \texttt{papers}
+using Motor, the asynchronous MongoDB driver for Python. Each document stores
+the UUID-based paper identifier, the paper title, the generation timestamp in
+ISO~8601 format, and the complete serialised pipeline output. The database
+connection uses a three-second server-selection timeout and degrades gracefully
+to a history-disabled mode when MongoDB is unavailable, ensuring the core
+generation pipeline remains functional in offline development environments.
+
+\subsection{Frontend}
+
+The frontend is served directly by FastAPI as static files mounted at the
+\texttt{/css} and \texttt{/js} URL prefixes, eliminating the need for a
+separate web server. The main page presents a validated input form, the
+SSE-driven progress panel, an in-browser paper preview that renders the abstract,
+index terms, all drafted sections, the numbered reference list, and the reviewer
+report, and download buttons for DOCX and LaTeX outputs. A separate history page
+lists previously generated papers retrieved from the \texttt{GET
+/papers/history} endpoint.
+
+% ============================================================
+%  SECTION V — RESULTS AND DISCUSSION
+% ============================================================
+\section{Results and Discussion}
+
+[Insert experimental results here — no quantitative evaluation data was
+provided at the time of writing. Suggested metrics to report include:
+end-to-end generation time, number of real references retrieved per run,
+reviewer pass rate across a sample of test inputs, and a qualitative
+evaluation by project coordinators. Target: generation completing within
+five minutes as stated in the project PRD.]
+
+% ============================================================
+%  SECTION VI — CONCLUSION
+% ============================================================
+\section{Conclusion}
+
+This paper described the design and implementation of a five-agent automated
+pipeline for IEEE research paper draft generation. The system addresses the
+recurring difficulty that engineering students face when converting a finished
+project into a properly formatted manuscript with verified references. By
+delegating planning, literature retrieval, drafting, formatting, and review to
+specialised agents, the pipeline produces a structured first draft without
+fabricating citations or experimental results. Real academic sources are
+retrieved from four public APIs and restricted to a verified pool before being
+passed to the writer agent. The formatted output is exported as both a DOCX file
+and a compilable IEEEtran LaTeX source. Future work includes PDF generation via
+LaTeX compilation or LibreOffice conversion, user authentication for private
+history, venue-specific template support, and integration of a plagiarism
+similarity check prior to output delivery.
+
+% ============================================================
+%  REFERENCES
+% ============================================================
+\begin{thebibliography}{00}
+
+\bibitem{brown2020gpt3}
+T.~B. Brown, B.~Mann, N.~Ryder, M.~Subbiah, J.~Kaplan, P.~Dhariwal,
+A.~Neelakantan, P.~Shyam, G.~Sastry, A.~Amodei, and S.~McCandlish \textit{et
+al.}, ``Language models are few-shot learners,'' in \textit{Advances in Neural
+Information Processing Systems (NeurIPS)}, vol.~33, 2020, pp.~1877--1901.
+
+\bibitem{weidinger2021harms}
+L.~Weidinger, J.~Mellor, M.~Rauh, C.~Griffin, J.~Uesato, P.-S. Huang,
+M.~Cheng, M.~Glaese, B.~Balle, A.~Kasirzadeh, Z.~Kenton, S.~Brown,
+W.~Hawkins, T.~Stepleton, C.~Biles, A.~Birhane, J.~Haas, L.~Rimell, L.~A.
+Hendricks, W.~Isaac, S.~Legassick, G.~Irving, and I.~Gabriel,
+``Ethical and social risks of harm from language models,''
+\textit{arXiv preprint arXiv:2112.04359}, 2021.
+
+\bibitem{vaswani2017attention}
+A.~Vaswani, N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.~N. Gomez,
+L.~Kaiser, and I.~Polosukhin, ``Attention is all you need,''
+in \textit{Advances in Neural Information Processing Systems (NeurIPS)},
+vol.~30, 2017.
+
+\bibitem{wooldridge1995intelligent}
+M.~Wooldridge and N.~R. Jennings, ``Intelligent agents: Theory and practice,''
+\textit{The Knowledge Engineering Review}, vol.~10, no.~2, pp.~115--152,
+1995, doi:~10.1017/S0269888900008122.
+
+\bibitem{ammar2018construction}
+W.~Ammar, D.~Groeneveld, C.~Bhagavatula, I.~Beltagy, M.~Crawford, D.~Downey,
+J.~Dunkelberger, A.~Elgohary, S.~Kinney, T.~Kinney, M.~Mercer, E.~Murray,
+H.~Ooi, R.~Power, J.~Radev, A.~Schwartz, C.~Tran, S.~Tran, G.~Tsur,
+D.~Weld, T.~Yoo, and O.~Etzioni,
+``Construction of the literature graph in Semantic Scholar,''
+in \textit{Proc.\ NAACL-HLT (Industry Track)}, 2018, pp.~84--91.
+
+\bibitem{lewis2020rag}
+P.~Lewis, E.~Perez, A.~Piktus, F.~Petroni, V.~Karpukhin, N.~Goyal, H.~K\"{u}ttler,
+M.~Lewis, W.-t. Yih, T.~Rockt\"{a}schel, S.~Riedel, and D.~Kiela,
+``Retrieval-augmented generation for knowledge-intensive NLP tasks,''
+in \textit{Advances in Neural Information Processing Systems (NeurIPS)},
+vol.~33, 2020, pp.~9459--9474.
+
+\end{thebibliography}
+
+\end{document}

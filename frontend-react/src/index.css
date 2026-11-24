@@ -1,0 +1,80 @@
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Display&display=swap');
+
+/* ── Reset ─────────────────────────────────────────────────────────────────── */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* ── Design Tokens ──────────────────────────────────────────────────────────── */
+:root {
+  --primary:        #285DE6;
+  --primary-dark:   #1a46c0;
+  --primary-light:  #e8effe;
+  --primary-glow:   rgba(40, 93, 230, 0.15);
+
+  --accent:         #f59e0b;
+  --success:        #10b981;
+  --success-light:  #d1fae5;
+  --warning:        #f59e0b;
+  --warning-light:  #fef3c7;
+  --error:          #ef4444;
+  --error-light:    #fee2e2;
+
+  --sidebar-bg:     #0f1729;
+  --sidebar-text:   rgba(255,255,255,0.75);
+  --sidebar-active: #285DE6;
+  --sidebar-hover:  rgba(255,255,255,0.06);
+  --sidebar-border: rgba(255,255,255,0.08);
+
+  --page-bg:        #f0f3f9;
+  --card-bg:        #ffffff;
+  --card-border:    #e4e8f0;
+  --card-shadow:    0 1px 3px rgba(0,0,0,0.06), 0 4px 16px rgba(0,0,0,0.06);
+  --card-shadow-lg: 0 2px 8px rgba(0,0,0,0.06), 0 12px 40px rgba(0,0,0,0.1);
+
+  --text:           #0f1729;
+  --text-secondary: #475569;
+  --text-muted:     #94a3b8;
+  --text-placeholder: #b0bac9;
+
+  --border:         #dde3ec;
+  --border-focus:   #285DE6;
+  --radius-sm:      6px;
+  --radius:         10px;
+  --radius-lg:      14px;
+  --radius-xl:      20px;
+
+  --font-body:      'DM Sans', system-ui, sans-serif;
+  --font-heading:   'Manrope', system-ui, sans-serif;
+  --font-paper:     'DM Serif Display', Georgia, serif;
+  --font-mono:      'Cascadia Code', 'Consolas', monospace;
+
+  --sidebar-w:      256px;
+  --header-h:       68px;
+  --transition:     0.18s ease;
+}
+
+/* ── Base ───────────────────────────────────────────────────────────────────── */
+html { font-size: 16px; scroll-behavior: smooth; }
+
+body {
+  font-family: var(--font-body);
+  background: var(--page-bg);
+  color: var(--text);
+  min-height: 100vh;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  display: flex;
+  min-height: 100vh;
+}
+
+/* ── Scrollbar ──────────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #94a3b8; }

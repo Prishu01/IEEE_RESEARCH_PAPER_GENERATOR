@@ -1,0 +1,403 @@
+"""
+Unit and integration tests for the IEEE Research Paper Generator pipeline
+and the Diagram Agent.
+"""
+
+import asyncio
+import json
+import os
+import shutil
+import zipfile
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+import pytest
+
+from app.agents.diagram_agent import diagram, validate_diagram_spec, build_demo_diagram
+from app.diagrams import render
+from app.schemas.paper import ResearchPaperInput, DraftSection, LiteratureOutput, WriterOutput, PaperReference
+from app.agents.writer_agent import WriterAgent
+from app.agents.reviewer_agent import ReviewerAgent
+from app.exporters import export_docx, export_latex
+from app.orchestrator.pipeline import STEPS, run_pipeline, STAGE_DIAGRAM, STAGE_WRITING, STAGE_FORMATTING
+
+
+@pytest.fixture
+def sample_input():
+    return {
+        "title": "Automated Plant Disease Detection Using Deep Convolutional Networks",
+        "problem_statement": "Manual crop disease identification is slow and error-prone.",
+        "description": "An automated system utilizing computer vision for leaf lesion classification.",
+        "technologies": ["Python", "TensorFlow", "ResNet-50", "OpenCV"],
+        "methodology": "Images are preprocessed with OpenCV and classified using a fine-tuned ResNet-50.",
+        "dataset": "PlantVillage",
+        "results": "98.2% test accuracy achieved on validation set.",
+    }
+
+
+# ── Requirement 1 & 2: Diagram LLM call, JSON parsing & validation ────────────
+
+def test_diagram_valid_json(sample_input):
+    valid_json = json.dumps({
+        "caption": "Proposed Detection Pipeline",
+        "nodes": [
+            {"id": "n1", "label": "Leaf Image Input"},
+            {"id": "n2", "label": "OpenCV Preprocessing"},
+            {"id": "n3", "label": "ResNet-50 Feature Extractor"},
+            {"id": "n4", "label": "Disease Classification"}
+        ],
+        "edges": [
+            {"from": "n1", "to": "n2"},
+            {"from": "n2", "to": "n3"},
+            {"from": "n3", "to": "n4"}
+        ]
+    })
+    mock_llm = lambda prompt, **kwargs: valid_json
+    spec = diagram(mock_llm, sample_input)
+
+    assert spec is not None
+    assert spec["id"] == "fig1"
+    assert spec["caption"] == "Proposed Detection Pipeline"
+    assert len(spec["nodes"]) == 4
+    assert len(spec["edges"]) == 3
+
+
+def test_diagram_invalid_json(sample_input):
+    mock_llm = lambda prompt, **kwargs: "This is not valid JSON at all!"
+    spec = diagram(mock_llm, sample_input)
+    assert spec is None
+
+
+def test_diagram_node_count_over_10(sample_input):
+    over_limit_json = json.dumps({
+        "caption": "Too many nodes",
+        "nodes": [{"id": f"n{i}", "label": f"Step {i}"} for i in range(1, 12)],  # 11 nodes
+        "edges": [{"from": f"n{i}", "to": f"n{i+1}"} for i in range(1, 11)]
+    })
+    mock_llm = lambda prompt, **kwargs: over_limit_json
+    spec = diagram(mock_llm, sample_input)
+    assert spec is None
+
+
+def test_diagram_edge_count_over_14(sample_input):
+    over_edge_json = json.dumps({
+        "caption": "Too many edges",
+        "nodes": [{"id": f"n{i}", "label": f"Step {i}"} for i in range(1, 6)],
+        "edges": [{"from": "n1", "to": "n2"} for _ in range(15)]  # 15 edges
+    })
+    mock_llm = lambda prompt, **kwargs: over_edge_json
+    spec = diagram(mock_llm, sample_input)
+    assert spec is None
+
+
+def test_diagram_edge_referencing_nonexistent_node(sample_input):
+    bad_edge_json = json.dumps({
+        "caption": "Broken reference",
+        "nodes": [
+            {"id": "n1", "label": "Input"},
+            {"id": "n2", "label": "Output"}
+        ],
+        "edges": [
+            {"from": "n1", "to": "ghost_node"}
+        ]
+    })
+    mock_llm = lambda prompt, **kwargs: bad_edge_json
+    spec = diagram(mock_llm, sample_input)
+    assert spec is None
+
+
+def test_diagram_invalid_label_markup(sample_input):
+    markup_json = json.dumps({
+        "caption": "Markup injection",
+        "nodes": [
+            {"id": "n1", "label": "<svg><circle/></svg>"},
+            {"id": "n2", "label": "Valid Node"}
+        ],
+        "edges": [
+            {"from": "n1", "to": "n2"}
+        ]
+    })
+    mock_llm = lambda prompt, **kwargs: markup_json
+    spec = diagram(mock_llm, sample_input)
+    assert spec is None
+
+
+# ── Requirement 4: Demo mode (no API key) ──────────────────────────────────────
+
+def test_diagram_demo_mode_comma_separated():
+    inp = {
+        "title": "Speech Recognition",
+        "technologies": "Audio Ingestion, STFT, Acoustic Model, Language Model, Decoded Text",
+        "methodology": "Acoustic features processed via deep neural net."
+    }
+    spec = diagram(None, inp)
+    assert spec is not None
+    assert spec["id"] == "fig1"
+    assert len(spec["nodes"]) == 5
+    assert len(spec["edges"]) == 4
+    assert spec["nodes"][0]["label"] == "Audio Ingestion"
+    assert spec["nodes"][4]["label"] == "Decoded Text"
+
+
+# ── Requirement 3: Graphviz rendering ─────────────────────────────────────────
+
+def test_diagram_render_png(tmp_path):
+    spec = {
+        "id": "fig1",
+        "caption": "Test Architecture",
+        "nodes": [
+            {"id": "a", "label": "Client Application"},
+            {"id": "b", "label": "FastAPI Server"},
+            {"id": "c", "label": "Classifier"}
+        ],
+        "edges": [
+            {"from": "a", "to": "b", "label": "HTTP"},
+            {"from": "b", "to": "c"}
+        ]
+    }
+    out_file = tmp_path / "diagram_test.png"
+    rendered = render(spec, out_file)
+    assert rendered is not None
+    assert Path(rendered).exists()
+    assert Path(rendered).stat().st_size > 0
+
+
+# ── Requirement 6: Writer cites Fig. 1 in Methodology ─────────────────────────
+
+def test_writer_cites_fig1_in_methodology():
+    writer = WriterAgent()
+    draft = WriterOutput(
+        abstract="This paper discusses machine learning models for vision tasks.",
+        index_terms=["Machine Learning", "Vision"],
+        sections=[
+            DraftSection(
+                section_name="III. Methodology",
+                content="The data is processed using convolution kernels.",
+                is_placeholder=False,
+            )
+        ]
+    )
+    ensured = writer._ensure_figure_citation(draft)
+    methodology_sec = next(s for s in ensured.sections if "methodology" in s.section_name.lower())
+    assert "Fig. 1" in methodology_sec.content
+
+
+# ── Requirement 7: Exporters (DOCX with 8pt caption & LaTeX .zip) ──────────────
+
+def test_exporters_docx_and_latex_zip(tmp_path):
+    # Create dummy figure image
+    figures_dir = tmp_path / "data" / "figures"
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    img_path = figures_dir / "fig1.png"
+    render({
+        "id": "fig1",
+        "nodes": [{"id": "1", "label": "A"}, {"id": "2", "label": "B"}],
+        "edges": [{"from": "1", "to": "2"}]
+    }, img_path)
+
+    sections = [
+        DraftSection(
+            section_name="III. Methodology",
+            content="The complete framework is detailed in Fig. 1 below.",
+            is_placeholder=False,
+        )
+    ]
+    ref = PaperReference(
+        ref_number=1,
+        title="Deep Residual Learning",
+        authors=["K. He"],
+        year=2016,
+        source_api="arxiv"
+    )
+    fig_info = {
+        "id": "fig1",
+        "caption": "Overall Deep Learning Pipeline",
+        "image_path": str(img_path),
+    }
+
+    # 1. Test DOCX export
+    docx_file = tmp_path / "test.docx"
+    export_docx(
+        path=docx_file,
+        title="Test Paper",
+        author_names="A. Researcher",
+        affiliation="Institute",
+        abstract="Sample abstract.",
+        index_terms=["AI"],
+        sections=sections,
+        references=[ref],
+        figure=fig_info,
+    )
+    assert docx_file.exists()
+    assert docx_file.stat().st_size > 0
+
+    # 2. Test LaTeX export + zip bundle
+    tex_file = tmp_path / "test.tex"
+    zip_path = export_latex(
+        path=tex_file,
+        title="Test Paper",
+        author_names="A. Researcher",
+        affiliation="Institute",
+        abstract="Sample abstract.",
+        index_terms=["AI"],
+        sections=sections,
+        references=[ref],
+        figure=fig_info,
+    )
+    assert Path(zip_path).exists()
+    assert zip_path.endswith(".zip")
+
+    # Verify contents of ZIP archive
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = zf.namelist()
+        assert "test.tex" in names
+        assert any(n.startswith("figures/") for n in names)
+
+
+# ── Requirement 8: Reviewer figure checks ─────────────────────────────────────
+
+def test_reviewer_warns_when_figure_uncited():
+    reviewer = ReviewerAgent()
+    draft = WriterOutput(
+        abstract="Short abstract for testing purposes only.",
+        index_terms=["Test"],
+        sections=[
+            DraftSection(section_name="Methodology", content="No figure citation here.", is_placeholder=False)
+        ]
+    )
+    fig = {"id": "fig1", "caption": "Uncited Figure"}
+    warnings = reviewer._check_figures(draft, figure=fig)
+    assert any("never cited" in w.message for w in warnings)
+
+
+def test_reviewer_warns_when_citing_nonexistent_figure():
+    reviewer = ReviewerAgent()
+    draft = WriterOutput(
+        abstract="Abstract.",
+        index_terms=["Test"],
+        sections=[
+            DraftSection(section_name="Methodology", content="As depicted in Fig. 2, the pipeline runs.", is_placeholder=False)
+        ]
+    )
+    warnings = reviewer._check_figures(draft, figure=None)
+    assert any("no corresponding figure exists" in w.message for w in warnings)
+
+
+def test_reviewer_passes_valid_figure_citation():
+    reviewer = ReviewerAgent()
+    draft = WriterOutput(
+        abstract="Abstract.",
+        index_terms=["Test"],
+        sections=[
+            DraftSection(section_name="Methodology", content="As depicted in Fig. 1, the pipeline runs.", is_placeholder=False)
+        ]
+    )
+    fig = {"id": "fig1", "caption": "Valid Diagram"}
+    warnings = reviewer._check_figures(draft, figure=fig)
+    assert len(warnings) == 0
+
+
+# ── Requirement 5: Pipeline STEPS ordering and integration ─────────────────────
+
+def test_pipeline_steps_order():
+    assert "diagram" in STEPS
+    writing_idx = STEPS.index(STAGE_WRITING)
+    diagram_idx = STEPS.index(STAGE_DIAGRAM)
+    formatting_idx = STEPS.index(STAGE_FORMATTING)
+
+    assert diagram_idx == writing_idx + 1
+    assert formatting_idx == diagram_idx + 1
+
+
+def test_run_pipeline_includes_diagram():
+    """Integration test: verifies the diagram stage runs and figure info is in the final result."""
+    from app.schemas.paper import PlannerOutput, IEEESectionPlan, ReviewerOutput, ReviewWarning
+
+    paper_in = ResearchPaperInput(
+        title="Automated Plant Disease Detection Using Convolutional Neural Networks",
+        problem_statement="Detecting crop diseases manually is time-consuming and leads to yield losses.",
+        description="A lightweight deep learning model for real-time leaf image lesion segmentation.",
+        technologies=["Python", "TensorFlow", "ResNet-50", "OpenCV"],
+        methodology="Images undergo preprocessing followed by fine-tuned ResNet classification.",
+        dataset="PlantVillage",
+        results="Achieved 97.5% classification accuracy on 10,000 images.",
+    )
+
+    mock_plan = PlannerOutput(
+        sections=[IEEESectionPlan(section_name="III. Methodology", guidance="Describe workflow.")],
+        search_queries=["plant disease detection"],
+        index_terms=["Deep Learning", "Vision"],
+        missing_info_flags=[],
+    )
+    mock_lit = LiteratureOutput(
+        papers=[
+            PaperReference(ref_number=1, title="Plant Disease CNN", authors=["J. Doe"], year=2021, source_api="arxiv")
+        ],
+        query_used=["plant disease detection"],
+    )
+    mock_draft = WriterOutput(
+        abstract="Deep learning models are developed for disease recognition.",
+        index_terms=["Deep Learning", "Vision"],
+        sections=[
+            DraftSection(
+                section_name="III. Methodology",
+                content="The methodology is illustrated in Fig. 1. Image features are extracted using [1].",
+                is_placeholder=False,
+            )
+        ],
+    )
+    mock_review = ReviewerOutput(passed=True, warnings=[])
+    mock_file_paths = {
+        "docx_path": "/tmp/test.docx",
+        "latex_path": "/tmp/test.tex",
+        "zip_path": "/tmp/test.zip",
+        "pdf_path": "/tmp/test.pdf",
+    }
+
+    # Build a demo diagram spec (no LLM needed)
+    demo_spec = build_demo_diagram(["Python", "TensorFlow", "ResNet-50", "OpenCV"])
+
+    async def _run():
+        events = []
+        async for event in run_pipeline(paper_in):
+            events.append(event)
+        return events
+
+    # Mock ALL agents + DB save so the test runs fast and offline
+    with patch("app.orchestrator.pipeline.PlannerAgent.run", new_callable=AsyncMock) as m_plan, \
+         patch("app.orchestrator.pipeline.LiteratureAgent.run", new_callable=AsyncMock) as m_lit, \
+         patch("app.orchestrator.pipeline.WriterAgent.run", new_callable=AsyncMock) as m_write, \
+         patch("app.orchestrator.pipeline.DiagramAgent.run", new_callable=AsyncMock) as m_diag, \
+         patch("app.orchestrator.pipeline.FormatterAgent.run", new_callable=AsyncMock) as m_fmt, \
+         patch("app.orchestrator.pipeline.ReviewerAgent.run", new_callable=AsyncMock) as m_rev, \
+         patch("app.orchestrator.pipeline._save_to_db", new_callable=AsyncMock) as m_db, \
+         patch("app.orchestrator.pipeline.render") as m_render:
+        m_plan.return_value = mock_plan
+        m_lit.return_value = mock_lit
+        m_write.return_value = mock_draft
+        m_diag.return_value = demo_spec
+        m_fmt.return_value = mock_file_paths
+        m_rev.return_value = mock_review
+        m_db.return_value = None
+
+        def fake_render(spec, path):
+            p = Path(path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"FAKE_PNG")
+            return str(p)
+
+        m_render.side_effect = fake_render
+
+        events = asyncio.run(_run())
+
+    stages = [e["stage"] for e in events]
+    assert "diagram" in stages
+
+    done_event = next(e for e in events if e["stage"] == "done")
+    paper_res = done_event["data"]
+
+    # Verify figure stored in paper dict
+    assert "figure" in paper_res
+    assert paper_res["figure"] is not None
+    assert paper_res["figure"]["id"] == "fig1"
+    assert "caption" in paper_res["figure"]
+    assert Path(paper_res["figure"]["image_path"]).exists()
