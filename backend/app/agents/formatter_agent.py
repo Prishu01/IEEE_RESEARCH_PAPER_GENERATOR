@@ -10,10 +10,12 @@ Output files are written to backend/outputs/<paper_id>/.
 
 from __future__ import annotations
 
+import os
 import re
-import unicodedata
+import shutil
+import subprocess
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 
 from app.agents.base import BaseAgent
 from app.schemas.paper import WriterOutput, LiteratureOutput, PaperReference, DraftSection
@@ -21,37 +23,11 @@ from app.exporters import (
     _resolve_figures_list,
     export_docx,
     export_latex,
+    export_markdown,
     format_ieee_section_heading,
+    sanitize_export_text,
     strip_roman_prefix,
 )
-
-_PDF_CHAR_TRANS = str.maketrans({
-    "\u2010": "-",     # hyphen
-    "\u2011": "-",     # non-breaking hyphen (e.g. Real‑time)
-    "\u2012": "-",     # figure dash
-    "\u2013": "-",     # en-dash
-    "\u2212": "-",     # minus sign
-    "\u2014": " -- ",  # em-dash
-    "\u00a0": " ",     # non-breaking space
-    "\u2009": " ",     # thin space
-    "\u200a": " ",     # hair space
-    "\u202f": " ",     # narrow non-breaking space (e.g. sub‑100 ms)
-    "\u200b": "",      # zero-width space
-    "\u200c": "",      # zero-width non-joiner
-    "\u200d": "",      # zero-width joiner
-    "\ufeff": "",      # BOM
-    "\u2018": "'",     # left single quote
-    "\u2019": "'",     # right single quote
-    "\u201c": '"',     # left double quote
-    "\u201d": '"',     # right double quote
-    "\u2026": "...",   # ellipsis
-    "\u2022": "*",     # bullet
-    "\u2192": "->",    # right arrow
-    "\u2190": "<-",    # left arrow
-    "\u2264": "<=",    # less-than or equal
-    "\u2265": ">=",    # greater-than or equal
-    "\u2248": "~=",    # approximately equal
-})
 
 
 def sanitize_pdf_text(text: str) -> str:
@@ -59,17 +35,92 @@ def sanitize_pdf_text(text: str) -> str:
     Normalize Unicode punctuation/whitespace unsupported by ReportLab Type1 fonts
     while preserving cp1252/Latin-1 accents (such as 'Ramírez-Pereda').
     """
-    cleaned = text.translate(_PDF_CHAR_TRANS)
-    out: List[str] = []
-    for ch in cleaned:
-        try:
-            ch.encode("cp1252")
-            out.append(ch)
-        except UnicodeEncodeError:
-            decomposed = unicodedata.normalize("NFKD", ch)
-            ascii_fallback = decomposed.encode("ascii", "ignore").decode("ascii")
-            out.append(ascii_fallback if ascii_fallback else " ")
-    return "".join(out)
+    return sanitize_export_text(text)
+
+
+def find_pdflatex() -> Tuple[Optional[str], Optional[str]]:
+    """Locate pdflatex and bibtex executables on PATH or standard MiKTeX Windows paths."""
+    pdflatex_bin = shutil.which("pdflatex")
+    if not pdflatex_bin:
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        candidates = [
+            Path(local_app) / "Programs" / "MiKTeX" / "miktex" / "bin" / "x64" / "pdflatex.exe" if local_app else None,
+            Path(r"C:\Program Files\MiKTeX\miktex\bin\x64\pdflatex.exe"),
+            Path(r"C:\Program Files (x86)\MiKTeX\miktex\bin\x64\pdflatex.exe"),
+        ]
+        for cand in candidates:
+            if cand and cand.is_file():
+                pdflatex_bin = str(cand)
+                break
+
+    if not pdflatex_bin:
+        return None, None
+
+    bibtex_bin = shutil.which("bibtex")
+    if not bibtex_bin:
+        sibling = Path(pdflatex_bin).with_name("bibtex.exe" if pdflatex_bin.lower().endswith(".exe") else "bibtex")
+        if sibling.is_file():
+            bibtex_bin = str(sibling)
+
+    return pdflatex_bin, bibtex_bin
+
+
+def _compile_pdf_with_pdflatex(tex_path: Path, pdf_path: Path) -> bool:
+    """
+    Compile LaTeX source + BibTeX into PDF via pdflatex -> bibtex -> pdflatex x2.
+    Returns True only when pdflatex produces a non-empty PDF; otherwise False.
+    """
+    pdflatex_bin, bibtex_bin = find_pdflatex()
+    if not pdflatex_bin:
+        return False
+
+    work_dir = tex_path.parent
+    stem = tex_path.stem
+    flags = ["-interaction=nonstopmode", "-halt-on-error", tex_path.name]
+    try:
+        r1 = subprocess.run(
+            [pdflatex_bin, *flags],
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if r1.returncode != 0:
+            return False
+
+        aux_path = work_dir / f"{stem}.aux"
+        if bibtex_bin and aux_path.exists() and "\\citation" in aux_path.read_text(encoding="utf-8", errors="ignore"):
+            subprocess.run(
+                [bibtex_bin, stem],
+                cwd=str(work_dir),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        r2 = subprocess.run(
+            [pdflatex_bin, *flags],
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if r2.returncode != 0:
+            return False
+
+        r3 = subprocess.run(
+            [pdflatex_bin, *flags],
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if r3.returncode != 0:
+            return False
+
+        return pdf_path.exists() and pdf_path.stat().st_size > 0
+    except (subprocess.SubprocessError, OSError):
+        return False
 
 # Output directory (relative to repo root at runtime)
 _OUTPUT_DIR = Path(__file__).resolve().parents[3] / "outputs"
@@ -98,6 +149,7 @@ class FormatterAgent(BaseAgent):
         docx_path  = out_dir / f"{paper_id}.docx"
         latex_path = out_dir / f"{paper_id}.tex"
         pdf_path   = out_dir / f"{paper_id}.pdf"
+        md_path    = out_dir / f"{paper_id}.md"
         zip_path   = out_dir / f"{paper_id}.zip"
 
         with self._timed("DOCX generation"):
@@ -129,30 +181,56 @@ class FormatterAgent(BaseAgent):
             )
             zip_path = Path(zip_res)
 
-        with self._timed("PDF generation"):
-            try:
-                self._write_pdf(
-                    path=pdf_path,
-                    title=title,
-                    author_names=author_names,
-                    affiliation=affiliation,
-                    abstract=writer_output.abstract,
-                    index_terms=writer_output.index_terms,
-                    sections=writer_output.sections,
-                    references=literature.papers,
-                    figure=figure,
-                    figures=figures,
-                )
-            except Exception as exc:
-                self.logger.warning("PDF generation failed: %s", exc)
+        with self._timed("Markdown generation"):
+            export_markdown(
+                path=md_path,
+                title=title,
+                author_names=author_names,
+                affiliation=affiliation,
+                abstract=writer_output.abstract,
+                index_terms=writer_output.index_terms,
+                sections=writer_output.sections,
+                references=literature.papers,
+                figure=figure,
+                figures=figures,
+            )
 
-        self.log(f"Files written to {out_dir}")
+        pdf_method = "reportlab"
+        with self._timed("PDF generation"):
+            compiled = False
+            try:
+                compiled = _compile_pdf_with_pdflatex(latex_path, pdf_path)
+            except Exception as exc:
+                self.logger.warning("pdflatex compile attempt failed: %s", exc)
+                compiled = False
+
+            if compiled:
+                pdf_method = "pdflatex"
+            else:
+                try:
+                    self._write_pdf(
+                        path=pdf_path,
+                        title=title,
+                        author_names=author_names,
+                        affiliation=affiliation,
+                        abstract=writer_output.abstract,
+                        index_terms=writer_output.index_terms,
+                        sections=writer_output.sections,
+                        references=literature.papers,
+                        figure=figure,
+                        figures=figures,
+                    )
+                except Exception as exc:
+                    self.logger.warning("PDF generation failed: %s", exc)
+
+        self.log(f"Files written to {out_dir} (pdf_method={pdf_method})")
         return {
             "docx_path": str(docx_path),
             "latex_path": str(latex_path),
             "zip_path": str(zip_path),
             "pdf_path":  str(pdf_path),
-            "pdf_method": "reportlab",
+            "markdown_path": str(md_path),
+            "pdf_method": pdf_method,
         }
 
     def _format_ieee_ref(self, ref: PaperReference) -> str:

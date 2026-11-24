@@ -147,6 +147,18 @@ def download_pdf(paper_id: str):
     )
 
 
+@router.get("/download/{paper_id}/markdown")
+def download_markdown(paper_id: str):
+    path = _OUTPUT_DIR / paper_id / f"{paper_id}.md"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Markdown file not found")
+    return FileResponse(
+        path=str(path),
+        media_type="text/markdown; charset=utf-8",
+        filename=f"paper_{paper_id[:8]}.md",
+    )
+
+
 # ── Edit & Regenerate (Single Source of Truth) ───────────────────────────────
 
 

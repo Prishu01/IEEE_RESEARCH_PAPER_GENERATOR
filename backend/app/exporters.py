@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -27,6 +28,56 @@ from app.agents.writer_agent import _CITATION_EXPR_RE, _expand_citation_match
 from app.schemas.paper import DraftSection, PaperReference
 
 logger = logging.getLogger(__name__)
+
+_UNICODE_EXPORT_TRANS = str.maketrans({
+    "\u2010": "-",     # hyphen
+    "\u2011": "-",     # non-breaking hyphen (e.g. Real-time)
+    "\u2012": "-",     # figure dash
+    "\u2013": "-",     # en-dash
+    "\u2212": "-",     # minus sign
+    "\u2014": " -- ",  # em-dash
+    "\u00a0": " ",     # non-breaking space
+    "\u2009": " ",     # thin space
+    "\u200a": " ",     # hair space
+    "\u202f": " ",     # narrow non-breaking space
+    "\u200b": "",      # zero-width space
+    "\u200c": "",      # zero-width non-joiner
+    "\u200d": "",      # zero-width joiner
+    "\ufeff": "",      # BOM
+    "\ufffd": "",      # replacement character
+    "\u25a0": "",      # black square
+    "\u25a1": "",      # white square
+    "\u2018": "'",     # left single quote
+    "\u2019": "'",     # right single quote
+    "\u201c": '"',     # left double quote
+    "\u201d": '"',     # right double quote
+    "\u2026": "...",   # ellipsis
+    "\u2022": "*",     # bullet
+    "\u2192": "->",    # right arrow
+    "\u2190": "<-",    # left arrow
+    "\u2264": "<=",    # less-than or equal
+    "\u2265": ">=",    # greater-than or equal
+    "\u2248": "~=",    # approximately equal
+})
+
+
+def sanitize_export_text(text: str) -> str:
+    """
+    Normalize Unicode punctuation/whitespace/box glyphs unsupported by Type1 PDF
+    and LaTeX fonts while preserving cp1252/Latin-1 accents (such as 'Ramírez-Pereda').
+    """
+    cleaned = (text or "").translate(_UNICODE_EXPORT_TRANS)
+    out: List[str] = []
+    for ch in cleaned:
+        try:
+            ch.encode("cp1252")
+            out.append(ch)
+        except UnicodeEncodeError:
+            decomposed = unicodedata.normalize("NFKD", ch)
+            ascii_fallback = decomposed.encode("ascii", "ignore").decode("ascii")
+            out.append(ascii_fallback if ascii_fallback else " ")
+    return "".join(out)
+
 
 # LaTeX escape character mapping
 _LATEX_CHAR_MAP = {
@@ -44,8 +95,9 @@ _LATEX_CHAR_MAP = {
 
 
 def latex_escape(text: str) -> str:
-    """Escape special LaTeX characters using single-pass lookup."""
-    return "".join(_LATEX_CHAR_MAP.get(ch, ch) for ch in text)
+    """Sanitize Unicode glyphs and escape special LaTeX characters using single-pass lookup."""
+    clean = sanitize_export_text(text)
+    return "".join(_LATEX_CHAR_MAP.get(ch, ch) for ch in clean)
 
 
 def format_ieee_reference(ref: PaperReference) -> str:
@@ -300,6 +352,8 @@ def export_latex(
 
     lines: List[str] = [
         r"\documentclass[conference]{IEEEtran}",
+        r"\usepackage[utf8]{inputenc}",
+        r"\usepackage[T1]{fontenc}",
         r"\IEEEoverridecommandlockouts",
         r"\usepackage{cite}",
         r"\usepackage{amsmath,amssymb,amsfonts}",
@@ -466,3 +520,93 @@ def _format_bibtex_entry(ref: PaperReference) -> str:
         lines.append(f"  url = {{{ref.url}}},")
     lines.append("}")
     return "\n".join(lines)
+
+
+def export_markdown(
+    path: Path | str,
+    title: str,
+    author_names: Optional[str],
+    affiliation: Optional[str],
+    abstract: str,
+    index_terms: List[str],
+    sections: List[DraftSection],
+    references: List[PaperReference],
+    figure: Optional[Dict[str, Any]] = None,
+    figures: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    Builds a clean Markdown export (.md) preserving section order, canonical
+    Roman headings, multi-figure placements, and ordered IEEE references.
+    """
+    md_path = Path(path).resolve()
+    md_path.parent.mkdir(parents=True, exist_ok=True)
+
+    lines: List[str] = [f"# {sanitize_export_text(title)}", ""]
+    if author_names or affiliation:
+        auth = sanitize_export_text(author_names or "")
+        aff = sanitize_export_text(affiliation or "")
+        meta = " | ".join(part for part in (auth, aff) if part)
+        if meta:
+            lines.extend([f"*{meta}*", ""])
+
+    lines.extend([f"**Abstract**— {sanitize_export_text(abstract)}", ""])
+    if index_terms:
+        clean_terms = ", ".join(sanitize_export_text(t) for t in index_terms)
+        lines.extend([f"**Index Terms**— {clean_terms}", ""])
+
+    fig_entries = _resolve_figures_list(figure, figures)
+    inserted_nums: set[int] = set()
+
+    def _emit_md_fig(fg: Dict[str, Any]) -> None:
+        n = fg["num"]
+        ext = fg["image_path"].suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg"):
+            ext = ".png"
+        cap = sanitize_export_text(fg["caption"])
+        lines.append(f"![Fig. {n}. {cap}](figures/fig{n}{ext})")
+        lines.append(f"*Fig. {n}. {cap}*")
+        lines.append("")
+
+    sec_idx = 0
+    for sec in sections:
+        if sec.section_name.lower() in ("title", "abstract", "index terms", "references"):
+            continue
+        heading = format_ieee_section_heading(sec.section_name, sec_idx)
+        sec_idx += 1
+        lines.extend([f"## {sanitize_export_text(heading)}", ""])
+
+        paragraphs = [p.strip() for p in sec.content.split("\n\n") if p.strip()]
+        for para in paragraphs:
+            lines.append(sanitize_export_text(para))
+            lines.append("")
+            for fg in fig_entries:
+                n = fg["num"]
+                if n not in inserted_nums and re.search(rf"(?:Fig\.|Figure)\s*{n}\b", para, re.IGNORECASE):
+                    _emit_md_fig(fg)
+                    inserted_nums.add(n)
+
+        sec_clean = strip_roman_prefix(sec.section_name).lower()
+        for fg in fig_entries:
+            n = fg["num"]
+            target_clean = strip_roman_prefix(fg["section_name"]).lower() if fg["section_name"] else ""
+            if n not in inserted_nums and (
+                (target_clean and target_clean == sec_clean)
+                or (not target_clean and "methodology" in sec_clean)
+            ):
+                _emit_md_fig(fg)
+                inserted_nums.add(n)
+
+    for fg in fig_entries:
+        if fg["num"] not in inserted_nums:
+            _emit_md_fig(fg)
+            inserted_nums.add(fg["num"])
+
+    if references:
+        lines.extend(["## References", ""])
+        for ref in references:
+            lines.append(f"- {sanitize_export_text(format_ieee_reference(ref))}")
+        lines.append("")
+
+    md_path.write_text("\n".join(lines), encoding="utf-8")
+    logger.info("Saved Markdown to %s", md_path)
+    return str(md_path)

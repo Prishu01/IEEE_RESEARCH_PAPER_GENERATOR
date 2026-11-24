@@ -35,14 +35,15 @@ const EXPORT_BUTTONS = [
     filename: 'paper_latex.zip',
   },
   {
-    id: 'citations',
-    label: 'View Citations',
-    sublabel: 'Reference list',
+    id: 'markdown',
+    label: 'Download Markdown',
+    sublabel: 'IEEE .md draft',
     icon: BookOpen,
     iconBg: '#d1fae5',
     iconColor: '#065f46',
-    urlKey: null,
-    comingSoon: true,
+    urlKey: 'markdown_url',
+    mimeType: 'text/markdown',
+    filename: 'paper.md',
   },
 ];
 
@@ -55,8 +56,11 @@ export default function ExportActions({ paper }) {
           ? paper[btn.urlKey]
           : null;
 
-        const isAvailable = !!url && !btn.comingSoon;
-        const isDisabled = btn.comingSoon || (!paper && !btn.comingSoon);
+        const isAvailable = !!url;
+        const isDisabled = !isAvailable;
+        const sublabel = btn.id === 'pdf' && paper
+          ? (paper.pdf_method === 'pdflatex' ? 'Compiled via pdflatex (LaTeX)' : 'Built via ReportLab fallback')
+          : btn.sublabel;
 
         if (isAvailable) {
           return (
@@ -74,7 +78,7 @@ export default function ExportActions({ paper }) {
                 <Icon size={20} />
               </div>
               <div className="export-btn-label">{btn.label}</div>
-              <div className="export-btn-sublabel">{btn.sublabel}</div>
+              <div className="export-btn-sublabel">{sublabel}</div>
             </a>
           );
         }
@@ -84,7 +88,7 @@ export default function ExportActions({ paper }) {
             key={btn.id}
             className={`export-btn-card${isDisabled ? ' disabled' : ''}`}
             aria-disabled="true"
-            title={btn.comingSoon ? 'Coming soon' : 'Generate a paper first'}
+            title="Generate a paper first"
           >
             <div
               className="export-btn-icon"
@@ -93,10 +97,7 @@ export default function ExportActions({ paper }) {
               <Icon size={20} />
             </div>
             <div className="export-btn-label">{btn.label}</div>
-            {btn.comingSoon
-              ? <span className="coming-soon-chip">Coming Soon</span>
-              : <div className="export-btn-sublabel">{btn.sublabel}</div>
-            }
+            <div className="export-btn-sublabel">{sublabel}</div>
           </div>
         );
       })}
