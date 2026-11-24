@@ -10,14 +10,60 @@ Output files are written to backend/outputs/<paper_id>/.
 
 from __future__ import annotations
 
-import os
 import re
+import unicodedata
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 from app.agents.base import BaseAgent
 from app.schemas.paper import WriterOutput, LiteratureOutput, PaperReference, DraftSection
-from app.exporters import export_docx, export_latex
+from app.exporters import export_docx, export_latex, format_ieee_section_heading
+
+_PDF_CHAR_TRANS = str.maketrans({
+    "\u2010": "-",     # hyphen
+    "\u2011": "-",     # non-breaking hyphen (e.g. Real‑time)
+    "\u2012": "-",     # figure dash
+    "\u2013": "-",     # en-dash
+    "\u2212": "-",     # minus sign
+    "\u2014": " -- ",  # em-dash
+    "\u00a0": " ",     # non-breaking space
+    "\u2009": " ",     # thin space
+    "\u200a": " ",     # hair space
+    "\u202f": " ",     # narrow non-breaking space (e.g. sub‑100 ms)
+    "\u200b": "",      # zero-width space
+    "\u200c": "",      # zero-width non-joiner
+    "\u200d": "",      # zero-width joiner
+    "\ufeff": "",      # BOM
+    "\u2018": "'",     # left single quote
+    "\u2019": "'",     # right single quote
+    "\u201c": '"',     # left double quote
+    "\u201d": '"',     # right double quote
+    "\u2026": "...",   # ellipsis
+    "\u2022": "*",     # bullet
+    "\u2192": "->",    # right arrow
+    "\u2190": "<-",    # left arrow
+    "\u2264": "<=",    # less-than or equal
+    "\u2265": ">=",    # greater-than or equal
+    "\u2248": "~=",    # approximately equal
+})
+
+
+def sanitize_pdf_text(text: str) -> str:
+    """
+    Normalize Unicode punctuation/whitespace unsupported by ReportLab Type1 fonts
+    while preserving cp1252/Latin-1 accents (such as 'Ramírez-Pereda').
+    """
+    cleaned = text.translate(_PDF_CHAR_TRANS)
+    out: List[str] = []
+    for ch in cleaned:
+        try:
+            ch.encode("cp1252")
+            out.append(ch)
+        except UnicodeEncodeError:
+            decomposed = unicodedata.normalize("NFKD", ch)
+            ascii_fallback = decomposed.encode("ascii", "ignore").decode("ascii")
+            out.append(ascii_fallback if ascii_fallback else " ")
+    return "".join(out)
 
 # Output directory (relative to repo root at runtime)
 _OUTPUT_DIR = Path(__file__).resolve().parents[3] / "outputs"
@@ -280,13 +326,11 @@ class FormatterAgent(BaseAgent):
 
         # ── Body Sections ──
         section_idx = 0
-        roman_nums = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
         for sec in sections:
             if sec.section_name.lower() in ("title", "abstract", "index terms"):
                 continue
-            roman = roman_nums[section_idx] if section_idx < len(roman_nums) else str(section_idx + 1)
+            heading_text = format_ieee_section_heading(sec.section_name, section_idx)
             section_idx += 1
-            heading_text = f"{roman}. {sec.section_name.upper()}"
             elements.append(Paragraph(
                 f"<b>{self._pdf_escape(heading_text)}</b>", style_section_heading
             ))
@@ -323,7 +367,8 @@ class FormatterAgent(BaseAgent):
         doc.build(elements)
 
     def _pdf_escape(self, text: str) -> str:
-        """Escape XML-special characters for reportlab Paragraph markup."""
+        """Sanitize unsupported PDF glyphs and escape XML-special characters for reportlab."""
+        text = sanitize_pdf_text(text)
         text = text.replace("&", "&amp;")
         text = text.replace("<", "&lt;")
         text = text.replace(">", "&gt;")

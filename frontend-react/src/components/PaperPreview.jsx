@@ -111,24 +111,25 @@ function PaperDoc({ paper }) {
       )}
 
       {/* Body Sections */}
-      {(sections || []).map((sec, i) => {
-        const skip = ['title', 'abstract', 'index terms'].includes(sec.section_name.toLowerCase());
-        if (skip) return null;
-        return (
-          <div key={i} style={{ marginBottom: 16 }}>
-            <div className="paper-section-heading">
-              {`${romanOrNum(i)} . ${sec.section_name.toUpperCase()}`}
-              {sec.is_placeholder && (
-                <span className="paper-placeholder-badge">
-                  <AlertTriangle size={9} />
-                  Placeholder
-                </span>
-              )}
+      {(sections || [])
+        .filter(sec => !['title', 'abstract', 'index terms'].includes(sec.section_name.toLowerCase()))
+        .map((sec, idx) => {
+          const cleanName = sec.section_name.replace(/^(?:[IVXLCDM]+\.\s*)+/i, '').trim();
+          return (
+            <div key={idx} style={{ marginBottom: 16 }}>
+              <div className="paper-section-heading">
+                {`${romanOrNum(idx)}. ${cleanName.toUpperCase()}`}
+                {sec.is_placeholder && (
+                  <span className="paper-placeholder-badge">
+                    <AlertTriangle size={9} />
+                    Placeholder
+                  </span>
+                )}
+              </div>
+              <p className="paper-section-text">{sec.content}</p>
             </div>
-            <p className="paper-section-text">{sec.content}</p>
-          </div>
-        );
-      })}
+          );
+        })}
 
       {/* References */}
       {references?.length > 0 && (

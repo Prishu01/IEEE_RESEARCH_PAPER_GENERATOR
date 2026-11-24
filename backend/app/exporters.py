@@ -56,6 +56,21 @@ def format_ieee_reference(ref: PaperReference) -> str:
     return f"[{ref.ref_number}] {authors}, \"{ref.title}\",{venue}{year}.{doi}"
 
 
+_ROMAN_NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
+
+
+def strip_roman_prefix(section_name: str) -> str:
+    """Strip any single or duplicated leading Roman numeral prefix (e.g. 'I. I. Intro' -> 'Intro')."""
+    return re.sub(r"^(?:[IVXLCDM]+\.\s*)+", "", section_name.strip(), flags=re.IGNORECASE).strip()
+
+
+def format_ieee_section_heading(section_name: str, index: int) -> str:
+    """Return canonical IEEE heading with exactly one leading Roman numeral."""
+    clean = strip_roman_prefix(section_name)
+    roman = _ROMAN_NUMERALS[index] if index < len(_ROMAN_NUMERALS) else str(index + 1)
+    return f"{roman}. {clean.upper()}"
+
+
 def export_docx(
     path: Path | str,
     title: str,
@@ -151,16 +166,19 @@ def export_docx(
         fig_caption = figure.get("caption", fig_caption)
 
     # ── Sections ─────────────────────────────────────────────────────────────
+    section_idx = 0
     for sec in sections:
         if sec.section_name.lower() in ("title", "abstract", "index terms"):
             continue
 
-        # Heading (e.g. III. METHODOLOGY)
+        # Heading (e.g. III. METHODOLOGY) with deduplicated Roman numeral
+        heading_text = format_ieee_section_heading(sec.section_name, section_idx)
+        section_idx += 1
         head_p = doc.add_paragraph()
         head_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         head_p.paragraph_format.space_before = Pt(10)
         head_p.paragraph_format.space_after = Pt(4)
-        head_run = head_p.add_run(sec.section_name.upper())
+        head_run = head_p.add_run(heading_text)
         head_run.font.name = "Times New Roman"
         head_run.font.size = Pt(10)
         head_run.font.bold = True
@@ -315,7 +333,7 @@ def export_latex(
         if sec.section_name.lower() in ("title", "abstract", "index terms"):
             continue
 
-        sec_title = re.sub(r"^[IVXLCDM]+\.\s+", "", sec.section_name)
+        sec_title = strip_roman_prefix(sec.section_name)
         lines.append(r"\section{" + latex_escape(sec_title) + "}")
 
         paragraphs = [p.strip() for p in sec.content.split("\n\n") if p.strip()]

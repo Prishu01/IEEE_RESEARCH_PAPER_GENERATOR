@@ -968,3 +968,71 @@ def test_llm_client_max_tokens_fallback():
 
     assert result == "ok"
     assert seen_tokens == [8192, 4096]
+
+
+# ── Commit 4: Heading numeral deduplication & PDF glyph normalization ─────────
+
+def test_headings_no_duplicate_roman_numerals_docx_and_pdf(tmp_path):
+    """DOCX and PDF headings never duplicate leading Roman numerals (e.g. 'I. I. INTRODUCTION')."""
+    from docx import Document
+    from app.agents.formatter_agent import FormatterAgent
+    from app.exporters import format_ieee_section_heading
+
+    assert format_ieee_section_heading("I. Introduction", 0) == "I. INTRODUCTION"
+    assert format_ieee_section_heading("II. II. Related Work", 1) == "II. RELATED WORK"
+    assert format_ieee_section_heading("Methodology", 2) == "III. METHODOLOGY"
+
+    sections = [
+        DraftSection(section_name="I. Introduction", content="Intro paragraph.", is_placeholder=False),
+        DraftSection(section_name="II. II. Related Work", content="Related work paragraph.", is_placeholder=False),
+    ]
+    refs = [PaperReference(ref_number=1, title="Paper", authors=["A. One"], year=2024, source_api="arxiv")]
+
+    docx_path = tmp_path / "headings.docx"
+    export_docx(docx_path, "Title", None, None, "Abstract.", ["AI"], sections, refs, figure=None)
+    doc = Document(str(docx_path))
+    texts = [p.text for p in doc.paragraphs]
+    assert "I. INTRODUCTION" in texts
+    assert "II. RELATED WORK" in texts
+    assert not any("I. I." in t or "II. II." in t for t in texts)
+
+    pdf_path = tmp_path / "headings.pdf"
+    FormatterAgent()._write_pdf(pdf_path, "Title", None, None, "Abstract.", ["AI"], sections, refs, figure=None)
+    assert pdf_path.exists() and pdf_path.stat().st_size > 0
+
+
+def test_pdf_glyph_sanitization_with_fa1437f8_text(tmp_path):
+    """U+2011, U+2010, and U+202F from fa1437f8 normalize cleanly while preserving accents like Ramírez-Pereda."""
+    from app.agents.formatter_agent import FormatterAgent, sanitize_pdf_text
+
+    sample = "Real\u2011time sub\u2011100\u202fms inference; Ramírez\u2010Pereda; RiceLeafClassifier \u2010v1.0"
+    cleaned = sanitize_pdf_text(sample)
+
+    assert "\u2011" not in cleaned
+    assert "\u2010" not in cleaned
+    assert "\u202f" not in cleaned
+    assert "Real-time" in cleaned
+    assert "sub-100 ms" in cleaned
+    assert "Ramírez-Pereda" in cleaned
+    assert "RiceLeafClassifier -v1.0" in cleaned
+
+    pdf_path = tmp_path / "glyphs.pdf"
+    FormatterAgent()._write_pdf(
+        path=pdf_path,
+        title="Real\u2011Time Edge CNN",
+        author_names="Blenda Ramírez\u2010Pereda",
+        affiliation=None,
+        abstract=cleaned,
+        index_terms=["Edge AI"],
+        sections=[DraftSection(section_name="I. Introduction", content=cleaned, is_placeholder=False)],
+        references=[
+            PaperReference(
+                ref_number=1,
+                title="RiceLeafClassifier \u2010v1.0",
+                authors=["Blenda Ramírez\u2010Pereda"],
+                year=2025,
+                source_api="crossref",
+            )
+        ],
+    )
+    assert pdf_path.exists() and pdf_path.read_bytes().startswith(b"%PDF")
