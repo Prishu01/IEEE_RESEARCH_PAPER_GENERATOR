@@ -110,6 +110,22 @@ _NON_TOOL_CAMELCASE = {
     "javascript", "typescript", "postscript", "chatgpt",
 }
 _SAFE_HYPHEN_SEGMENTS = {"bit", "way", "stage", "step", "fold", "class", "layer", "shot", "hop"}
+_VERSION_STOPWORDS = {
+    "fig", "figure", "table", "section", "v1", "v2", "v3",
+    "at", "of", "by", "in", "is", "are", "was", "were", "for", "with", "from",
+    "to", "on", "as", "or", "and", "per", "than", "about", "around", "nearly",
+    "over", "under", "approx", "reaches", "reached", "achieves", "achieved",
+    "yields", "delivers", "equals", "ratio", "score",
+}
+
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!Fig\.)(?<!et al\.)(?<!Prof\.)(?<!Dr\.)(?<!vs\.)(?<!e\.g\.)(?<!i\.e\.)(?<=[.!?])\s+"
+)
+
+
+def _split_sentences(text: str) -> List[str]:
+    """Split text into sentences without breaking on abbreviations like 'Fig.' or 'et al.'."""
+    return [s.strip() for s in _SENTENCE_SPLIT_RE.split(text.strip()) if s.strip()]
 
 
 _OUTCOME_CLAIM_PATTERNS = (
@@ -671,7 +687,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
 
         def _version_repl(_full_text: str, m: re.Match) -> str:
             tool = m.group(1)
-            if tool.lower() in {"fig", "figure", "table", "section", "v1", "v2", "v3"}:
+            if tool.lower() in _VERSION_STOPWORDS:
                 return m.group(0)
             if _is_grounded(tool):
                 return tool
@@ -835,7 +851,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             ),
             # Software/library version strings (e.g. Python 3.10, TensorFlow 2.12, TensorFlow 2.x)
             (
-                r"\b([A-Za-z][A-Za-z0-9+#._-]{1,24})\s+(?:v?\d+\.\d+(?:\.\d+)?|v?\d+\.x)\b",
+                r"\b([A-Za-z][A-Za-z0-9+#._-]{1,24})\s+(?:v?\d+\.\d+(?:\.\d+)?|v?\d+\.x)\b(?!\s*(?:%|MB|GB|KB|MiB|GiB|TB|kB|ms|msec))",
                 _version_repl,
                 re.IGNORECASE,
             ),
@@ -901,7 +917,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             if has_results:
                 return text
 
-            sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+            sentences = _split_sentences(text)
             cleaned: List[str] = []
             added_eval_note = False
 
@@ -955,7 +971,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
 
         def _clean_uncited_related_work(text: str) -> str:
             """Remove uncited Related Work claims ('validated'/'demonstrated'/'shown in prior') that lack [n]."""
-            sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+            sentences = _split_sentences(text)
             kept: List[str] = []
             for sent in sentences:
                 s = sent.strip()
@@ -1039,7 +1055,7 @@ def _clean_sentence_readability(text: str) -> str:
     out = re.sub(r"[,;]\s*\.", ".", out)
     out = re.sub(r"\.\s*\.", ".", out)
 
-    raw_sentences = re.split(r"(?<=[.!?])\s+", out)
+    raw_sentences = _split_sentences(out)
     kept: List[str] = []
     for sent in raw_sentences:
         s = sent.strip()

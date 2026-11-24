@@ -1550,3 +1550,93 @@ def test_regression_fa1437f8_grounding():
     assert "224x224" in combined
     assert "MobileNetV3" in combined
     _assert_sentences_readable(out.abstract)
+
+
+# ── Grounding v2 Commit 3: Reviewer v2 checks & internal consistency ──────────
+
+def test_reviewer_v2_flags_design_params_outcomes_uncited_rw_and_dim_mismatch():
+    """Reviewer flags design params, unlisted tools/versions, outcome claims, uncited RW, and 384/768 mismatch with sentence + reason."""
+    inp = ResearchPaperInput(
+        title="RAG Chatbot",
+        problem_statement="Students struggle to query scattered institutional PDFs.",
+        description="A RAG chatbot grounded in official university PDFs.",
+        technologies=["Python", "LangChain", "FAISS", "Sentence Transformers", "FastAPI", "React"],
+        dataset="Official university documents in PDF format",
+        methodology="PDFs are split into chunks, embedded with Sentence Transformers, and indexed in FAISS for cosine similarity.",
+        results=None,
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="RAG", authors=["A"], year=2024, source_api="arxiv")],
+        query_used=["rag"],
+    )
+    bad_draft = WriterOutput(
+        abstract=" ".join(["word"] * 110) + " Preliminary evaluations demonstrate low latency [1].",
+        index_terms=["RAG"],
+        sections=[
+            DraftSection(section_name="I. Introduction", content="Delivers accurate answers [1].", is_placeholder=False),
+            DraftSection(section_name="II. Related Work", content="Uses chunking validated in prior retrieval studies.", is_placeholder=False),
+            DraftSection(section_name="III. Methodology", content="Fig. 1 splits PDFs into 500-character chunks, 768-dimensional embeddings, k=5.", is_placeholder=False),
+            DraftSection(section_name="IV. Implementation", content="Built with Python 3.10, PyMuPDF, all-MiniLM-L6-v2, and Docker in a flat index.", is_placeholder=False),
+            DraftSection(section_name="V. Results and Discussion", content="Evaluated on 50 students [TO BE FILLED: F1].", is_placeholder=True),
+            DraftSection(section_name="VI. Conclusion", content="Demonstrates the feasibility of RAG.", is_placeholder=False),
+        ],
+    )
+
+    review = asyncio.run(
+        ReviewerAgent().run(bad_draft, lit, figure={"id": "fig1", "caption": "RAG"}, input_data=inp)
+    )
+    assert review.passed is False
+    error_msgs = [w.message for w in review.warnings if w.severity == "error"]
+    joined = "\n".join(error_msgs)
+
+    for expected in (
+        "500-character",
+        "768-dimensional",
+        "k=5",
+        "Python 3.10",
+        "PyMuPDF",
+        "all-MiniLM-L6-v2",
+        "Docker",
+        "flat index",
+        "50 students",
+        "Preliminary evaluations demonstrate",
+        "Delivers accurate",
+        "Uncited Related Work claim",
+        "produces 384-dimensional embeddings, not 768-dimensional",
+        "Sentence:",
+    ):
+        assert expected in joined, f"Expected Reviewer error containing '{expected}', got:\n{joined}"
+
+
+def test_reviewer_v2_allows_user_technologies_and_common_terms():
+    """User-listed technologies and common terms (cosine similarity, top-k, embeddings, chunking) are NOT flagged."""
+    inp = ResearchPaperInput(
+        title="Retrieval-Augmented Generation Chatbot",
+        problem_statement="Students struggle to search scattered institutional PDFs.",
+        description="A RAG chatbot answering queries from official university PDFs.",
+        technologies=["Python", "LangChain", "FAISS", "Sentence Transformers", "FastAPI", "React"],
+        dataset="Official university documents (admission brochure, academic regulations, course handbooks) in PDF format",
+        methodology="PDFs undergo chunking, Sentence Transformers embeddings, and FAISS top-k cosine similarity retrieval.",
+        results=None,
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="RAG", authors=["A"], year=2024, source_api="arxiv")],
+        query_used=["rag"],
+    )
+    clean_draft = WriterOutput(
+        abstract=" ".join(["word"] * 120) + " Uses FAISS and Sentence Transformers [1]. Evaluation is [TO BE FILLED: latency].",
+        index_terms=["RAG", "FAISS"],
+        sections=[
+            DraftSection(section_name="I. Introduction", content="The chatbot uses LangChain, FastAPI, and React [1].", is_placeholder=False),
+            DraftSection(section_name="II. Related Work", content="Prior work validated semantic retrieval [1].", is_placeholder=False),
+            DraftSection(section_name="III. Methodology", content="Fig. 1 shows chunking, embeddings, FAISS, and top-k cosine similarity.", is_placeholder=False),
+            DraftSection(section_name="IV. Implementation", content="Built using Python, LangChain, FAISS, Sentence Transformers, FastAPI, and React.", is_placeholder=False),
+            DraftSection(section_name="V. Results and Discussion", content="Evaluation is [TO BE FILLED: accuracy].", is_placeholder=True),
+            DraftSection(section_name="VI. Conclusion", content="Summarizes the architecture and pending evaluation.", is_placeholder=False),
+        ],
+    )
+
+    review = asyncio.run(
+        ReviewerAgent().run(clean_draft, lit, figure={"id": "fig1", "caption": "RAG"}, input_data=inp)
+    )
+    assert review.passed is True, f"Unexpected Reviewer errors: {[w for w in review.warnings if w.severity == 'error']}"
