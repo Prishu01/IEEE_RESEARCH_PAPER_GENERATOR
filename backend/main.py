@@ -72,8 +72,17 @@ def health_check_alt():
     return {"status": "healthy", "service": "backend"}
 
 
-# ── Static figures ────────────────────────────────────────────────────────────
-app.mount("/figures", StaticFiles(directory=str(_FIGURES_DIR)), name="figures")
+# ── Static figures (strict path guard inside data/figures only) ───────────────
+@app.get("/figures/{filename:path}", tags=["Figures"])
+def serve_figure(filename: str):
+    from app.services.figures import resolve_figure_path
+    try:
+        target = resolve_figure_path(filename)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Not Found")
+    return FileResponse(str(target))
 
 # ── Serve React SPA frontend (MUST be last — after all API routes) ───────────
 _RESERVED_API_PREFIXES = {"papers", "figures", "api", "health", "docs", "openapi.json", "redoc"}
@@ -90,7 +99,7 @@ if _FRONTEND_DIST_DIR.exists():
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa_fallback(full_path: str):
         first_segment = full_path.lstrip("/").split("/", 1)[0]
-        if first_segment in _RESERVED_API_PREFIXES:
+        if first_segment in _RESERVED_API_PREFIXES or first_segment.startswith(".") or ".." in full_path:
             raise HTTPException(status_code=404, detail="Not Found")
 
         dist_root = _FRONTEND_DIST_DIR.resolve()

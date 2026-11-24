@@ -13,10 +13,11 @@ Endpoints:
 
 import json
 import os
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
 from app.agents.formatter_agent import FormatterAgent
@@ -25,6 +26,8 @@ from app.agents.writer_agent import WriterAgent, align_citations_and_references
 from app.orchestrator.pipeline import run_pipeline
 from app.schemas.paper import (
     DraftSection,
+    FigureItem,
+    FiguresReorderRequest,
     GeneratedPaperResponse,
     LiteratureOutput,
     PaperReference,
@@ -32,6 +35,12 @@ from app.schemas.paper import (
     RegenerateSectionRequest,
     ResearchPaperInput,
     WriterOutput,
+)
+from app.services.figures import (
+    MAX_FIGURES_PER_PAPER,
+    renumber_figures_and_text,
+    resolve_figure_path,
+    validate_and_store_image,
 )
 from app.services.history_service import list_papers, get_paper, delete_paper
 from app.services.paper_store import get_paper_record, save_paper_record
@@ -163,6 +172,7 @@ async def _rebuild_exports_and_review(
         author_names=inp_raw.get("author_names") if isinstance(inp_raw, dict) else None,
         affiliation=inp_raw.get("affiliation") if isinstance(inp_raw, dict) else None,
         figure=primary_fig,
+        figures=figures_raw,
     )
 
     edited_names = {s.section_name for s in writer_out.sections if s.user_edited}
@@ -325,6 +335,157 @@ async def regenerate_paper_section(paper_id: str, req: RegenerateSectionRequest)
         s_aligned.user_edited = s_orig.user_edited
 
     updated_paper = await _rebuild_exports_and_review(record, aligned_writer, aligned_lit)
+    return GeneratedPaperResponse(**updated_paper)
+
+
+# ── Multi-Figure Upload, Reorder & Delete ────────────────────────────────────
+
+
+@router.post("/{paper_id}/figures", response_model=GeneratedPaperResponse)
+async def upload_paper_figure(
+    paper_id: str,
+    file: UploadFile = File(...),
+    caption: str = Form("Uploaded figure"),
+    section_name: str = Form("V. Results and Discussion"),
+):
+    """Upload PNG/JPG image (max 5 MB, max 10 per paper), strip metadata, auto-number."""
+    record = await get_paper_record(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    paper_dict = record["paper"]
+    cur_figs = list(
+        paper_dict.get("figures")
+        or ([paper_dict["figure"]] if paper_dict.get("figure") else [])
+    )
+    if len(cur_figs) >= MAX_FIGURES_PER_PAPER:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Maximum {MAX_FIGURES_PER_PAPER} figures allowed per paper.",
+        )
+
+    raw_bytes = await file.read()
+    try:
+        saved_path, fname = validate_and_store_image(raw_bytes, file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    cur_figs.append(
+        FigureItem(
+            id=f"fig_{uuid.uuid4().hex[:8]}",
+            caption=caption.strip() or "Uploaded Figure",
+            image_path=str(saved_path),
+            url=f"/figures/{fname}",
+            section_name=section_name.strip() or "V. Results and Discussion",
+            figure_number=len(cur_figs) + 1,
+            is_diagram=False,
+        ).model_dump()
+    )
+
+    sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
+    new_abs, new_secs, numbered_figs = renumber_figures_and_text(
+        paper_dict.get("abstract", ""), sections, cur_figs
+    )
+    paper_dict["figures"] = numbered_figs
+    paper_dict["figure"] = numbered_figs[0] if numbered_figs else None
+
+    refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
+    writer_out = WriterOutput(abstract=new_abs, index_terms=paper_dict.get("index_terms", []), sections=new_secs)
+    updated_paper = await _rebuild_exports_and_review(
+        record, writer_out, LiteratureOutput(papers=refs, query_used=[])
+    )
+    return GeneratedPaperResponse(**updated_paper)
+
+
+@router.put("/{paper_id}/figures/reorder", response_model=GeneratedPaperResponse)
+async def reorder_paper_figures(paper_id: str, req: FiguresReorderRequest):
+    """Reorder figures, update captions/sections, renumber Fig. 1..N & in-text refs."""
+    record = await get_paper_record(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    paper_dict = record["paper"]
+    cur_figs = list(
+        paper_dict.get("figures")
+        or ([paper_dict["figure"]] if paper_dict.get("figure") else [])
+    )
+    by_id = {f["id"]: dict(f) for f in cur_figs if isinstance(f, dict) and f.get("id")}
+
+    ordered: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in req.figures:
+        fg = by_id.get(item.id)
+        if fg is None or item.id in seen_ids:
+            continue
+        seen_ids.add(item.id)
+        if item.caption is not None:
+            fg["caption"] = item.caption.strip() or fg.get("caption", "Figure")
+        if item.section_name is not None:
+            fg["section_name"] = item.section_name.strip() or fg.get("section_name", "")
+        ordered.append(fg)
+    for fg in cur_figs:
+        if fg.get("id") not in seen_ids:
+            ordered.append(fg)
+
+    sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
+    new_abs, new_secs, numbered_figs = renumber_figures_and_text(
+        paper_dict.get("abstract", ""), sections, ordered
+    )
+    paper_dict["figures"] = numbered_figs
+    paper_dict["figure"] = numbered_figs[0] if numbered_figs else None
+
+    refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
+    writer_out = WriterOutput(abstract=new_abs, index_terms=paper_dict.get("index_terms", []), sections=new_secs)
+    updated_paper = await _rebuild_exports_and_review(
+        record, writer_out, LiteratureOutput(papers=refs, query_used=[])
+    )
+    return GeneratedPaperResponse(**updated_paper)
+
+
+@router.delete("/{paper_id}/figures/{figure_id}", response_model=GeneratedPaperResponse)
+async def remove_paper_figure(paper_id: str, figure_id: str):
+    """Delete a figure, update Fig. N numbering and text references, and refresh exports."""
+    record = await get_paper_record(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    paper_dict = record["paper"]
+    cur_figs = list(
+        paper_dict.get("figures")
+        or ([paper_dict["figure"]] if paper_dict.get("figure") else [])
+    )
+    remaining: List[Dict[str, Any]] = []
+    removed: Optional[Dict[str, Any]] = None
+    for fg in cur_figs:
+        if fg.get("id") == figure_id and removed is None:
+            removed = fg
+        else:
+            remaining.append(fg)
+
+    if removed is None:
+        raise HTTPException(status_code=404, detail="Figure not found")
+
+    # Delete image safely ONLY if inside data/figures
+    if removed.get("image_path"):
+        try:
+            safe_p = resolve_figure_path(Path(removed["image_path"]).name)
+            if safe_p.exists() and str(safe_p) == str(Path(removed["image_path"]).resolve()):
+                safe_p.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
+    new_abs, new_secs, numbered_figs = renumber_figures_and_text(
+        paper_dict.get("abstract", ""), sections, remaining
+    )
+    paper_dict["figures"] = numbered_figs
+    paper_dict["figure"] = numbered_figs[0] if numbered_figs else None
+
+    refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
+    writer_out = WriterOutput(abstract=new_abs, index_terms=paper_dict.get("index_terms", []), sections=new_secs)
+    updated_paper = await _rebuild_exports_and_review(
+        record, writer_out, LiteratureOutput(papers=refs, query_used=[])
+    )
     return GeneratedPaperResponse(**updated_paper)
 
 

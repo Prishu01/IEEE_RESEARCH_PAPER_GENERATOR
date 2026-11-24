@@ -184,6 +184,59 @@ export async function regeneratePaperSection(paperId, sectionName) {
   return res.json();
 }
 
+export async function uploadPaperFigure(paperId, file, caption, sectionName) {
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('caption', caption);
+  fd.append('section_name', sectionName);
+  const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}/figures`, {
+    method: 'POST',
+    body: fd,
+  });
+  if (!res.ok) {
+    let detail = `Upload failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function reorderPaperFigures(paperId, figures) {
+  const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}/figures/reorder`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ figures }),
+  });
+  if (!res.ok) {
+    let detail = `Reorder failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function deletePaperFigure(paperId, figureId) {
+  const res = await fetch(
+    `${API_BASE}/${encodeURIComponent(paperId)}/figures/${encodeURIComponent(figureId)}`,
+    { method: 'DELETE' },
+  );
+  if (!res.ok) {
+    let detail = `Delete figure failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
 /**
  * Build the JSON payload from form state.
  * Converts technologies string to array, nullifies empty optional fields.

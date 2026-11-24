@@ -17,7 +17,13 @@ from typing import Optional, List, Dict, Any
 
 from app.agents.base import BaseAgent
 from app.schemas.paper import WriterOutput, LiteratureOutput, PaperReference, DraftSection
-from app.exporters import export_docx, export_latex, format_ieee_section_heading
+from app.exporters import (
+    _resolve_figures_list,
+    export_docx,
+    export_latex,
+    format_ieee_section_heading,
+    strip_roman_prefix,
+)
 
 _PDF_CHAR_TRANS = str.maketrans({
     "\u2010": "-",     # hyphen
@@ -81,6 +87,7 @@ class FormatterAgent(BaseAgent):
         author_names: Optional[str] = None,
         affiliation: Optional[str] = None,
         figure: Optional[Dict[str, Any]] = None,
+        figures: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, str]:
         """
         Returns dict with keys: docx_path, latex_path, zip_path, pdf_path.
@@ -104,6 +111,7 @@ class FormatterAgent(BaseAgent):
                 sections=writer_output.sections,
                 references=literature.papers,
                 figure=figure,
+                figures=figures,
             )
 
         with self._timed("LaTeX generation"):
@@ -117,6 +125,7 @@ class FormatterAgent(BaseAgent):
                 sections=writer_output.sections,
                 references=literature.papers,
                 figure=figure,
+                figures=figures,
             )
             zip_path = Path(zip_res)
 
@@ -132,6 +141,7 @@ class FormatterAgent(BaseAgent):
                     sections=writer_output.sections,
                     references=literature.papers,
                     figure=figure,
+                    figures=figures,
                 )
             except Exception as exc:
                 self.logger.warning("PDF generation failed: %s", exc)
@@ -142,6 +152,7 @@ class FormatterAgent(BaseAgent):
             "latex_path": str(latex_path),
             "zip_path": str(zip_path),
             "pdf_path":  str(pdf_path),
+            "pdf_method": "reportlab",
         }
 
     def _format_ieee_ref(self, ref: PaperReference) -> str:
@@ -167,6 +178,7 @@ class FormatterAgent(BaseAgent):
         sections: List[DraftSection],
         references: List[PaperReference],
         figure: Optional[Dict[str, Any]] = None,
+        figures: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         from reportlab.lib.pagesizes import letter
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -266,19 +278,12 @@ class FormatterAgent(BaseAgent):
         )
 
         # Figure setup
-        fig_inserted = False
-        fig_img_path: Optional[Path] = None
-        fig_caption = "System Architecture Overview"
-        if figure and isinstance(figure, dict):
-            raw_img = figure.get("image_path")
-            if raw_img and Path(raw_img).exists():
-                fig_img_path = Path(raw_img)
-            fig_caption = figure.get("caption", fig_caption)
+        fig_entries = _resolve_figures_list(figure, figures)
+        inserted_nums: set[int] = set()
 
-        def _append_pdf_figure() -> None:
-            if not fig_img_path:
-                return
-            img = Image(str(fig_img_path))
+        def _append_pdf_figure(fg: Dict[str, Any]) -> None:
+            img_p = fg["image_path"]
+            img = Image(str(img_p))
             target_w = 3.4 * inch
             if img.imageWidth > 0:
                 scale = target_w / img.imageWidth
@@ -287,7 +292,7 @@ class FormatterAgent(BaseAgent):
             img.hAlign = "CENTER"
             elements.append(Spacer(1, 6))
             elements.append(img)
-            elements.append(Paragraph(f"Fig. 1. {self._pdf_escape(fig_caption)}", style_caption))
+            elements.append(Paragraph(f"Fig. {fg['num']}. {self._pdf_escape(fg['caption'])}", style_caption))
 
         elements = []
 
@@ -347,15 +352,27 @@ class FormatterAgent(BaseAgent):
                     )
                     elements.append(Paragraph(escaped, style_body))
 
-                    # Insert Fig. 1 after the first paragraph that cites it
-                    if fig_img_path and not fig_inserted and re.search(r"(?:Fig\.|Figure)\s*1\b", para_text, re.IGNORECASE):
-                        _append_pdf_figure()
-                        fig_inserted = True
+                    for fg in fig_entries:
+                        n = fg["num"]
+                        if n not in inserted_nums and re.search(rf"(?:Fig\.|Figure)\s*{n}\b", para_text, re.IGNORECASE):
+                            _append_pdf_figure(fg)
+                            inserted_nums.add(n)
 
-            # Fallback: if in Methodology and figure not yet inserted
-            if fig_img_path and not fig_inserted and "methodology" in sec.section_name.lower():
-                _append_pdf_figure()
-                fig_inserted = True
+            sec_clean = strip_roman_prefix(sec.section_name).lower()
+            for fg in fig_entries:
+                n = fg["num"]
+                target_clean = strip_roman_prefix(fg["section_name"]).lower() if fg["section_name"] else ""
+                if n not in inserted_nums and (
+                    (target_clean and target_clean == sec_clean)
+                    or (not target_clean and "methodology" in sec_clean)
+                ):
+                    _append_pdf_figure(fg)
+                    inserted_nums.add(n)
+
+        for fg in fig_entries:
+            if fg["num"] not in inserted_nums:
+                _append_pdf_figure(fg)
+                inserted_nums.add(fg["num"])
 
         # ── References ──
         elements.append(Spacer(1, 10))

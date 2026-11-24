@@ -200,6 +200,16 @@ class RegenerateSectionRequest(BaseModel):
     section_name: str = Field(..., min_length=2)
 
 
+class FigureOrderItem(BaseModel):
+    id: str
+    caption: Optional[str] = None
+    section_name: Optional[str] = None
+
+
+class FiguresReorderRequest(BaseModel):
+    figures: List[FigureOrderItem]
+
+
 # ── History ───────────────────────────────────────────────────────────────────
 
 class PaperHistoryItem(BaseModel):

@@ -72,6 +72,29 @@ def format_ieee_section_heading(section_name: str, index: int) -> str:
     return f"{roman}. {clean.upper()}"
 
 
+def _resolve_figures_list(
+    figure: Optional[Dict[str, Any]],
+    figures: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    raw_list = list(figures) if figures else ([figure] if figure and isinstance(figure, dict) else [])
+    resolved: List[Dict[str, Any]] = []
+    for idx, fg in enumerate(raw_list, start=1):
+        if not isinstance(fg, dict):
+            continue
+        raw_img = fg.get("image_path")
+        img_p = Path(raw_img) if raw_img and Path(raw_img).exists() else None
+        if img_p is None:
+            continue
+        fig_num = int(fg.get("figure_number") or idx)
+        resolved.append({
+            "num": fig_num,
+            "caption": fg.get("caption") or f"Figure {fig_num}",
+            "image_path": img_p,
+            "section_name": fg.get("section_name") or ("III. Methodology" if fig_num == 1 else ""),
+        })
+    return resolved
+
+
 def export_docx(
     path: Path | str,
     title: str,
@@ -82,12 +105,12 @@ def export_docx(
     sections: List[DraftSection],
     references: List[PaperReference],
     figure: Optional[Dict[str, Any]] = None,
+    figures: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     """
-    Builds an IEEE-styled Word document (.docx).
-    Requirement:
-      Inserts the image after the first paragraph that cites it, with
-      the caption 'Fig. 1. <caption>' below in 8 pt font.
+    Builds an IEEE-styled Word document (.docx), inserting each figure after
+    the first paragraph citing Fig. N (or at the end of its assigned section)
+    with caption 'Fig. N. <caption>' in 8 pt font.
     """
     doc_path = Path(path).resolve()
     doc_path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,15 +179,8 @@ def export_docx(
         it_run.font.name = "Times New Roman"
         it_run.font.size = Pt(9)
 
-    # Figure tracking
-    fig_inserted = False
-    fig_img_path = None
-    fig_caption = "System Architecture Overview"
-    if figure and isinstance(figure, dict):
-        raw_img = figure.get("image_path")
-        if raw_img and Path(raw_img).exists():
-            fig_img_path = Path(raw_img)
-        fig_caption = figure.get("caption", fig_caption)
+    fig_entries = _resolve_figures_list(figure, figures)
+    inserted_nums: set[int] = set()
 
     # ── Sections ─────────────────────────────────────────────────────────────
     section_idx = 0
@@ -194,15 +210,27 @@ def export_docx(
             p_run.font.name = "Times New Roman"
             p_run.font.size = Pt(10)
 
-            # Check if this paragraph cites Fig. 1
-            if fig_img_path and not fig_inserted and re.search(r"(?:Fig\.|Figure)\s*1\b", para_text, re.IGNORECASE):
-                _insert_docx_figure(doc, fig_img_path, fig_caption)
-                fig_inserted = True
+            for fg in fig_entries:
+                n = fg["num"]
+                if n not in inserted_nums and re.search(rf"(?:Fig\.|Figure)\s*{n}\b", para_text, re.IGNORECASE):
+                    _insert_docx_figure(doc, fg["image_path"], fg["caption"], figure_number=n)
+                    inserted_nums.add(n)
 
-        # Fallback: if in Methodology and figure not yet inserted
-        if fig_img_path and not fig_inserted and "methodology" in sec.section_name.lower():
-            _insert_docx_figure(doc, fig_img_path, fig_caption)
-            fig_inserted = True
+        sec_clean = strip_roman_prefix(sec.section_name).lower()
+        for fg in fig_entries:
+            n = fg["num"]
+            target_clean = strip_roman_prefix(fg["section_name"]).lower() if fg["section_name"] else ""
+            if n not in inserted_nums and (
+                (target_clean and target_clean == sec_clean)
+                or (not target_clean and "methodology" in sec_clean)
+            ):
+                _insert_docx_figure(doc, fg["image_path"], fg["caption"], figure_number=n)
+                inserted_nums.add(n)
+
+    for fg in fig_entries:
+        if fg["num"] not in inserted_nums:
+            _insert_docx_figure(doc, fg["image_path"], fg["caption"], figure_number=fg["num"])
+            inserted_nums.add(fg["num"])
 
     # ── References ───────────────────────────────────────────────────────────
     ref_head_p = doc.add_paragraph()
@@ -229,7 +257,7 @@ def export_docx(
     return str(doc_path)
 
 
-def _insert_docx_figure(doc: docx.Document, img_path: Path, caption: str) -> None:
+def _insert_docx_figure(doc: docx.Document, img_path: Path, caption: str, figure_number: int = 1) -> None:
     """Inserts a figure image and 8 pt caption into the docx Document."""
     try:
         fig_p = doc.add_paragraph()
@@ -244,7 +272,7 @@ def _insert_docx_figure(doc: docx.Document, img_path: Path, caption: str) -> Non
         cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         cap_p.paragraph_format.space_before = Pt(2)
         cap_p.paragraph_format.space_after = Pt(8)
-        cap_run = cap_p.add_run(f"Fig. 1. {caption}")
+        cap_run = cap_p.add_run(f"Fig. {figure_number}. {caption}")
         cap_run.font.name = "Times New Roman"
         cap_run.font.size = Pt(8)
     except Exception as exc:
@@ -261,12 +289,11 @@ def export_latex(
     sections: List[DraftSection],
     references: List[PaperReference],
     figure: Optional[Dict[str, Any]] = None,
+    figures: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     """
-    Builds an IEEEtran LaTeX document (.tex) with figures.
-    Requirement:
-      Inserts a figure environment with \\includegraphics.
-      Returns the .tex as a .zip together with the figures folder.
+    Builds an IEEEtran LaTeX document (.tex) with all figures inside figures/
+    and returns the .zip containing .tex, references.bib, and figures/.
     """
     tex_path = Path(path).resolve()
     tex_path.parent.mkdir(parents=True, exist_ok=True)
@@ -314,23 +341,35 @@ def export_latex(
             "",
         ]
 
-    # Figure setup
-    fig_inserted = False
-    fig_caption = "System Architecture and Workflow Overview"
-    fig_image_file = None
-
-    if figure and isinstance(figure, dict):
-        raw_img = figure.get("image_path")
-        if raw_img and Path(raw_img).exists():
-            fig_image_file = Path(raw_img)
-        fig_caption = figure.get("caption", fig_caption)
-
-    # Ensure figures directory next to tex file
+    # Figure setup: copy every valid figure cleanly into figures/
     tex_figures_dir = tex_path.parent / "figures"
+    if tex_figures_dir.exists():
+        for old_f in tex_figures_dir.iterdir():
+            if old_f.is_file():
+                old_f.unlink()
     tex_figures_dir.mkdir(parents=True, exist_ok=True)
-    if fig_image_file and fig_image_file.exists():
-        target_fig_path = tex_figures_dir / "fig1.png"
-        shutil.copyfile(str(fig_image_file), str(target_fig_path))
+
+    fig_entries = _resolve_figures_list(figure, figures)
+    copied_figs: List[Dict[str, Any]] = []
+    for fg in fig_entries:
+        n = fg["num"]
+        ext = fg["image_path"].suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg"):
+            ext = ".png"
+        target_name = f"fig{n}{ext}"
+        shutil.copyfile(str(fg["image_path"]), str(tex_figures_dir / target_name))
+        copied_figs.append({**fg, "rel_path": f"figures/{target_name}"})
+
+    inserted_nums: set[int] = set()
+
+    def _emit_latex_fig(fg: Dict[str, Any]) -> None:
+        n = fg["num"]
+        lines.append(r"\begin{figure}[htbp]")
+        lines.append(r"\centerline{\includegraphics[width=\columnwidth]{" + fg["rel_path"] + "}}")
+        lines.append(r"\caption{" + latex_escape(fg["caption"]) + r"}")
+        lines.append(r"\label{fig" + str(n) + r"}")
+        lines.append(r"\end{figure}")
+        lines.append("")
 
     for sec in sections:
         if sec.section_name.lower() in ("title", "abstract", "index terms", "references"):
@@ -344,24 +383,27 @@ def export_latex(
             lines.append(_latex_escape_with_citations(para, valid_ref_nums))
             lines.append("")
 
-            # Insert figure environment after the first paragraph that cites Fig. 1
-            if fig_image_file and not fig_inserted and re.search(r"(?:Fig\.|Figure)\s*1\b", para, re.IGNORECASE):
-                lines.append(r"\begin{figure}[htbp]")
-                lines.append(r"\centerline{\includegraphics[width=\columnwidth]{figures/fig1.png}}")
-                lines.append(r"\caption{" + latex_escape(fig_caption) + r"}")
-                lines.append(r"\label{fig1}")
-                lines.append(r"\end{figure}")
-                lines.append("")
-                fig_inserted = True
+            for fg in copied_figs:
+                n = fg["num"]
+                if n not in inserted_nums and re.search(rf"(?:Fig\.|Figure)\s*{n}\b", para, re.IGNORECASE):
+                    _emit_latex_fig(fg)
+                    inserted_nums.add(n)
 
-        if fig_image_file and not fig_inserted and "methodology" in sec.section_name.lower():
-            lines.append(r"\begin{figure}[htbp]")
-            lines.append(r"\centerline{\includegraphics[width=\columnwidth]{figures/fig1.png}}")
-            lines.append(r"\caption{" + latex_escape(fig_caption) + r"}")
-            lines.append(r"\label{fig1}")
-            lines.append(r"\end{figure}")
-            lines.append("")
-            fig_inserted = True
+        sec_clean = sec_title.lower()
+        for fg in copied_figs:
+            n = fg["num"]
+            target_clean = strip_roman_prefix(fg["section_name"]).lower() if fg["section_name"] else ""
+            if n not in inserted_nums and (
+                (target_clean and target_clean == sec_clean)
+                or (not target_clean and "methodology" in sec_clean)
+            ):
+                _emit_latex_fig(fg)
+                inserted_nums.add(n)
+
+    for fg in copied_figs:
+        if fg["num"] not in inserted_nums:
+            _emit_latex_fig(fg)
+            inserted_nums.add(fg["num"])
 
     # References via BibTeX (references.bib)
     lines.append(r"\bibliographystyle{IEEEtran}")

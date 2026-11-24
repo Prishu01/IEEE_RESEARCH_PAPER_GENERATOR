@@ -17,10 +17,12 @@ function PlaceholderView() {
 }
 
 function PaperDoc({ paper }) {
-  const { title, abstract, index_terms, sections, references, reviewer_report, figure } = paper;
-  const [diagramRemoved, setDiagramRemoved] = useState(false);
+  const { title, abstract, index_terms, sections, references, reviewer_report, figure, figures } = paper;
+  const [hiddenIds, setHiddenIds] = useState({});
 
-  const figSrc = figure?.url || figure?.image_path;
+  const figList = (figures && figures.length > 0)
+    ? figures
+    : (figure && (figure.url || figure.image_path) ? [figure] : []);
 
   return (
     <div className="paper-doc">
@@ -52,63 +54,69 @@ function PaperDoc({ paper }) {
 
       <hr className="paper-doc-divider" />
 
-      {/* System Architecture Diagram (Fig. 1) */}
-      {figSrc && !diagramRemoved && (
-        <div
-          id="diagram-container"
-          style={{
-            textAlign: 'center',
-            margin: '16px 0 20px',
-            padding: '14px',
-            border: '1px solid var(--border)',
-            borderRadius: 'var(--radius)',
-            background: '#fff',
-          }}
-        >
-          <div className="paper-section-heading" style={{ marginBottom: 10 }}>
-            System Architecture (Fig. 1)
-          </div>
-          <img
-            id="diagram-img"
-            src={figSrc}
-            alt={figure.caption || 'System Architecture Diagram'}
-            style={{ maxWidth: '100%', height: 'auto', borderRadius: 6 }}
-          />
-          <p
-            id="diagram-caption"
-            style={{
-              fontSize: '0.82rem',
-              fontWeight: 500,
-              color: 'var(--text-secondary)',
-              marginTop: 8,
-              marginBottom: 10,
-            }}
-          >
-            Fig. 1. {figure.caption || 'System Architecture and Workflow Overview'}
-          </p>
-          <button
-            type="button"
-            id="remove-diagram-btn"
-            onClick={() => setDiagramRemoved(true)}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '6px 12px',
-              fontSize: '0.78rem',
-              fontWeight: 600,
-              color: '#dc2626',
-              background: '#fef2f2',
-              border: '1px solid #fca5a5',
-              borderRadius: 'var(--radius)',
-              cursor: 'pointer',
-            }}
-          >
-            <Trash2 size={13} />
-            Remove diagram
-          </button>
-        </div>
-      )}
+      {/* Figures (Diagram + Uploaded Images) */}
+      {figList
+        .filter((fg) => (fg.url || fg.image_path) && !hiddenIds[fg.id])
+        .map((fg, i) => {
+          const figNum = fg.figure_number || i + 1;
+          return (
+            <div
+              key={fg.id || i}
+              id={i === 0 ? 'diagram-container' : `figure-container-${figNum}`}
+              style={{
+                textAlign: 'center',
+                margin: '16px 0 20px',
+                padding: '14px',
+                border: '1px solid var(--border)',
+                borderRadius: 'var(--radius)',
+                background: '#fff',
+              }}
+            >
+              <div className="paper-section-heading" style={{ marginBottom: 10 }}>
+                {fg.is_diagram ? `System Architecture (Fig. ${figNum})` : `Figure (Fig. ${figNum})`}
+              </div>
+              <img
+                id={i === 0 ? 'diagram-img' : `figure-img-${figNum}`}
+                src={fg.url || fg.image_path}
+                alt={fg.caption || `Figure ${figNum}`}
+                style={{ maxWidth: '100%', height: 'auto', borderRadius: 6 }}
+              />
+              <p
+                id={i === 0 ? 'diagram-caption' : `figure-caption-${figNum}`}
+                style={{
+                  fontSize: '0.82rem',
+                  fontWeight: 500,
+                  color: 'var(--text-secondary)',
+                  marginTop: 8,
+                  marginBottom: 10,
+                }}
+              >
+                Fig. {figNum}. {fg.caption || 'System Architecture and Workflow Overview'}
+              </p>
+              <button
+                type="button"
+                id={i === 0 ? 'remove-diagram-btn' : undefined}
+                onClick={() => setHiddenIds((prev) => ({ ...prev, [fg.id]: true }))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 12px',
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  color: '#dc2626',
+                  background: '#fef2f2',
+                  border: '1px solid #fca5a5',
+                  borderRadius: 'var(--radius)',
+                  cursor: 'pointer',
+                }}
+              >
+                <Trash2 size={13} />
+                Hide from preview
+              </button>
+            </div>
+          );
+        })}
 
       {/* Body Sections */}
       {(sections || [])

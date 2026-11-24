@@ -169,6 +169,7 @@ async def run_pipeline(
 
         # ── 4. Formatter ──────────────────────────────────────────────────────
         yield _event(STAGE_FORMATTING, "started")
+        figures_list = [FigureItem(**figure_info)] if figure_info else []
         file_paths = await _timed(
             formatter.run(
                 paper_id=paper_id,
@@ -178,6 +179,7 @@ async def run_pipeline(
                 author_names=paper_input.author_names,
                 affiliation=paper_input.affiliation,
                 figure=figure_info,
+                figures=[fg.model_dump() for fg in figures_list],
             ),
             STAGE_FORMATTING,
         )
@@ -185,7 +187,6 @@ async def run_pipeline(
 
         # ── 5. Reviewer ───────────────────────────────────────────────────────
         yield _event(STAGE_REVIEWING, "started")
-        figures_list = [FigureItem(**figure_info)] if figure_info else []
         review = await _timed(
             reviewer.run(
                 draft,

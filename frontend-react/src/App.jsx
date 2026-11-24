@@ -8,6 +8,7 @@ import ProgressStepper from './components/ProgressStepper';
 import AgentWorkflow from './components/AgentWorkflow';
 import PaperPreview from './components/PaperPreview';
 import SectionEditor from './components/SectionEditor';
+import FigureManager from './components/FigureManager';
 import ExportActions from './components/ExportActions';
 import HistoryPage from './components/HistoryPage';
 import PlaceholderPage from './components/PlaceholderPage';
@@ -252,6 +253,14 @@ function GeneratePage() {
             onDraftChange={setPaper}
             onPaperSaved={setPaper}
           />
+        </div>
+      )}
+
+      {/* ── Figures & Uploaded Images ────────────────────────────────── */}
+      {paper && (
+        <div className="card card-sm">
+          <div className="card-title">Figures & Uploaded Images</div>
+          <FigureManager paper={paper} onPaperUpdated={setPaper} />
         </div>
       )}
 
