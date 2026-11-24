@@ -38,29 +38,52 @@ async def chat_complete(
 ) -> str:
     """
     Single-turn chat completion.
-    Priority: Groq → Gemini → OpenAI (first key set wins).
+    Priority: Groq → Gemini → OpenAI (first key set wins), falling back to the
+    next configured backend if a backend times out or returns 429/5xx.
     Retries up to 3 times on rate-limit (429) errors with exponential backoff.
     """
+    import httpx
+
+    backends = []
     if _is_real_key(settings.groq_api_key):
-        logger.debug("Using backend: Groq")
-        return await _with_retry(_groq_complete, system_prompt, user_prompt, model, temperature, max_tokens)
-
+        backends.append(("Groq", _groq_complete))
     if _is_real_key(settings.gemini_api_key):
-        logger.debug("Using backend: Gemini")
-        return await _with_retry(_gemini_complete, system_prompt, user_prompt, model, temperature, max_tokens)
-
+        backends.append(("Gemini", _gemini_complete))
     if _is_real_key(settings.openai_api_key):
-        logger.debug("Using backend: OpenAI")
-        return await _with_retry(_openai_complete, system_prompt, user_prompt, model, temperature, max_tokens)
+        backends.append(("OpenAI", _openai_complete))
 
-    raise ValueError(
-        "No LLM API key configured!\n"
-        "Set one of these in your .env file:\n"
-        "  GROQ_API_KEY=gsk_...     (free  — https://console.groq.com)\n"
-        "  GEMINI_API_KEY=AIza...   (free  — https://aistudio.google.com/app/apikey)\n"
-        "  GROQ_API_KEY=gsk_...     (free — https://console.groq.com)\n"
-        "  OPENAI_API_KEY=sk-...    (paid  — https://platform.openai.com)"
-    )
+    if not backends:
+        raise ValueError(
+            "No LLM API key configured!\n"
+            "Set one of these in your .env file:\n"
+            "  GROQ_API_KEY=gsk_...     (free  — https://console.groq.com)\n"
+            "  GEMINI_API_KEY=AIza...   (free  — https://aistudio.google.com/app/apikey)\n"
+            "  OPENAI_API_KEY=sk-...    (paid  — https://platform.openai.com)"
+        )
+
+    for idx, (backend_name, fn) in enumerate(backends):
+        logger.debug("Using backend: %s", backend_name)
+        used_model = model if idx == 0 else None
+        try:
+            return await _with_retry(fn, system_prompt, user_prompt, used_model, temperature, max_tokens)
+        except Exception as exc:
+            is_retryable_fallback = (
+                isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError, TimeoutError))
+                or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (429, 502, 503, 504))
+            )
+            if is_retryable_fallback and idx < len(backends) - 1:
+                next_name = backends[idx + 1][0]
+                logger.warning(
+                    "%s failed (%s: %s); falling back to %s.",
+                    backend_name,
+                    type(exc).__name__,
+                    str(exc) or "no error detail",
+                    next_name,
+                )
+                continue
+            raise
+
+    raise RuntimeError("All configured LLM backends failed")
 
 
 async def _with_retry(fn, *args, retries: int = 3, base_delay: float = 5.0):

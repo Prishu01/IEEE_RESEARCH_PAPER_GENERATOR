@@ -1640,3 +1640,68 @@ def test_reviewer_v2_allows_user_technologies_and_common_terms():
         ReviewerAgent().run(clean_draft, lit, figure={"id": "fig1", "caption": "RAG"}, input_data=inp)
     )
     assert review.passed is True, f"Unexpected Reviewer errors: {[w for w in review.warnings if w.severity == 'error']}"
+
+
+def test_citation_exception_allows_cited_ref_term_and_flags_uncited():
+    """
+    Citation exception: terms (like 'MobileNetV3') appearing in a sentence with citation [5]
+    must survive in BOTH Writer and Reviewer when reference 5's title/abstract contains them,
+    while the same name WITHOUT a citation or user input is flagged/replaced.
+    """
+    from app.agents.writer_agent import WriterAgent
+    from app.agents.reviewer_agent import ReviewerAgent
+
+    inp = ResearchPaperInput(
+        title="Edge Crop Disease Classifier",
+        problem_statement="Farmers need on-device disease screening from leaf imagery.",
+        description="Lightweight leaf classification workflow.",
+        technologies=["Python"],
+        methodology="Leaf images are classified after preprocessing as shown in Fig. 1.",
+        results=None,
+    )
+    refs = [
+        PaperReference(ref_number=1, title="Plant Leaf Classification Survey", authors=["A. Roy"], venue="IEEE", year=2023, source_api="openalex"),
+        PaperReference(ref_number=5, title="Searching for MobileNetV3 on Edge Hardware", authors=["A. Howard"], venue="ICCV", year=2019, source_api="arxiv"),
+    ]
+    lit = LiteratureOutput(papers=refs, query_used=["edge crop disease"])
+
+    draft = WriterOutput(
+        abstract="We design a leaf classification workflow using Python. Metrics remain [TO BE FILLED: accuracy].",
+        index_terms=["edge", "plant"],
+        sections=[
+            DraftSection(section_name="I. Introduction", content="Leaf screening requires lightweight workflows [1].", is_placeholder=False),
+            DraftSection(
+                section_name="II. Related Work",
+                content=(
+                    "Prior architecture MobileNetV3 reduced mobile latency in visual recognition [5]. "
+                    "By contrast, MobileNetV3 was also assumed for our private pipeline without citation."
+                ),
+                is_placeholder=False,
+            ),
+            DraftSection(section_name="III. Methodology", content="The workflow shown in Fig. 1 processes images using Python.", is_placeholder=False),
+            DraftSection(section_name="V. Results and Discussion", content="Accuracy is [TO BE FILLED: accuracy].", is_placeholder=True),
+            DraftSection(section_name="VI. Conclusion", content="Summarizes the workflow awaiting [TO BE FILLED: evaluation].", is_placeholder=False),
+        ],
+    )
+
+    # 1. Reviewer check BEFORE Writer stripping: cited sentence [5] passes, uncited sentence fails
+    rev_before = asyncio.run(
+        ReviewerAgent().run(draft, lit, figure={"id": "fig1", "caption": "Workflow"}, input_data=inp)
+    )
+    err_msgs = [w.message for w in rev_before.warnings if w.severity == "error"]
+    assert any("MobileNetV3" in m and "without citation" in m for m in err_msgs), f"Uncited MobileNetV3 should be flagged: {err_msgs}"
+    assert not any("[5]" in m and "MobileNetV3" in m for m in err_msgs), f"Cited MobileNetV3 [5] should NOT be flagged: {err_msgs}"
+
+    # 2. Writer grounding: keeps cited "MobileNetV3 ... [5]", replaces uncited "MobileNetV3"
+    grounded = WriterAgent()._enforce_grounding(draft, inp, literature=lit)
+    rw_text = grounded.sections[1].content
+    assert "MobileNetV3 reduced mobile latency in visual recognition [5]." in rw_text
+    assert "without citation" in rw_text
+    # Ensure uncited second occurrence of MobileNetV3 was replaced
+    assert rw_text.count("MobileNetV3") == 1, f"Expected exactly 1 surviving cited MobileNetV3, got: {rw_text}"
+
+    # 3. Reviewer check AFTER Writer grounding: passes cleanly
+    rev_after = asyncio.run(
+        ReviewerAgent().run(grounded, lit, figure={"id": "fig1", "caption": "Workflow"}, input_data=inp)
+    )
+    assert rev_after.passed is True, f"Unexpected Reviewer errors after grounding: {[w for w in rev_after.warnings if w.severity == 'error']}"

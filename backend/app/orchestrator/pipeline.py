@@ -215,12 +215,13 @@ async def run_pipeline(
         yield _event(STAGE_DONE, "completed", response.model_dump())
 
     except asyncio.TimeoutError as exc:
-        msg = str(exc)
+        msg = str(exc) or type(exc).__name__
         logger.error("Pipeline timeout | paper_id=%s | %s", paper_id, msg)
         yield _event(STAGE_ERROR, "error", {"message": f"Stage timed out: {msg}"})
     except Exception as exc:
-        logger.exception("Pipeline error | paper_id=%s | %s", paper_id, exc)
-        yield _event(STAGE_ERROR, "error", {"message": str(exc)})
+        msg = str(exc) or type(exc).__name__
+        logger.exception("Pipeline error | paper_id=%s | %s", paper_id, msg)
+        yield _event(STAGE_ERROR, "error", {"message": msg})
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────

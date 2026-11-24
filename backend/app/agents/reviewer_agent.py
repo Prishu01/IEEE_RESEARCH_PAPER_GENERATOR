@@ -12,16 +12,18 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Dict, Any, Tuple
 from app.agents.base import BaseAgent
+from app.agents.grounding import (
+    OUTCOME_CLAIM_PATTERNS as _OUTCOME_CLAIM_PATTERNS,
+    build_sentence_citation_allowlist,
+    extract_concrete_specifics,
+    is_specific_allowed,
+)
 from app.agents.writer_agent import (
     _norm_for_grounding,
     build_user_allowlist,
     is_token_grounded,
-    _is_hyphenated_model_id,
     _sentence_has_uncited_rw_claim,
     _split_sentences,
-    _VERSION_STOPWORDS,
-    _OUTCOME_CLAIM_PATTERNS,
-    _NON_TOOL_CAMELCASE,
 )
 from app.schemas.paper import (
     ResearchPaperInput,
@@ -79,7 +81,7 @@ class ReviewerAgent(BaseAgent):
         warnings += self._check_figures(writer_output, figure)
         warnings += self._check_uncited_related_work_claims(writer_output)
         warnings += self._check_internal_consistency(writer_output)
-        warnings += self._check_ungrounded_claims(writer_output, input_data)
+        warnings += self._check_ungrounded_claims(writer_output, input_data, literature=literature)
 
         has_errors = any(w.severity == "error" for w in warnings)
         passed = not has_errors
@@ -310,11 +312,14 @@ class ReviewerAgent(BaseAgent):
         self,
         writer: WriterOutput,
         input_data: Optional[ResearchPaperInput],
+        literature: Optional[LiteratureOutput] = None,
     ) -> List[ReviewWarning]:
         """
-        Flag metrics, design parameters (chunk size, top-k=N, dims), unlisted tools,
-        versions, named models, stray numbers, comparative claims, and outcome claims
-        not backed by user input, reporting each flagged item with sentence and reason.
+        Primary allow-list grounding check across any domain: extracts concrete
+        specifics (numbers, units, versions, hyphenated/alnum IDs, unlisted
+        libraries/models/acronyms/entities) and flags any not backed by user input
+        OR a matching [n] citation's title/abstract/authors, keeping blocklist checks
+        (comparative/outcome claims and legacy tool patterns) as backup.
         """
         if input_data is None:
             return []
@@ -327,20 +332,10 @@ class ReviewerAgent(BaseAgent):
             (s.section_name, s.content) for s in writer.sections
         ]
 
-        # (regex, flags, reason)
-        specific_checks: List[Tuple[str, int, str]] = [
-            (r"\b\d+(?:\.\d+)?\s*%", re.IGNORECASE, "Ungrounded percentage not in user input"),
-            (r"\b\d+(?:\.\d+)?\s*(?:MB|GB|KB|MiB|GiB|TB|kB)\b", re.IGNORECASE, "Ungrounded size metric not in user input"),
-            (r"\b\d+(?:\.\d+)?\s*(?:ms|msec|milliseconds?)\b", re.IGNORECASE, "Ungrounded latency metric not in user input"),
-            (r"\b\d+\s+epochs?\b", re.IGNORECASE, "Ungrounded epoch count not in user input"),
-            (r"\bbatch\s+size(?:\s+of)?\s*(?:is|=|:)?\s*\d+\b", re.IGNORECASE, "Ungrounded batch size not in user input"),
-            (r"(?:learning\s+rate(?:\s+of)?|lr)\s*(?:is|=|:)?\s*(?:\d+(?:\.\d+)?\s*[eE][\-–\u2010-\u2012\u2212+]?\d+|0\.\d+)|(?<![A-Za-z0-9])\d+(?:\.\d+)?[eE][\-–\u2010-\u2012\u2212]\d+\b", re.IGNORECASE, "Ungrounded learning rate not in user input"),
+        # Backup explicit patterns (supplementing extract_concrete_specifics)
+        backup_checks: List[Tuple[str, int, str]] = [
             (r"\b(?:accuracy|F1(?:[-\s]*score)?|mAP|AUC)\s*(?:of|is|=|:)?\s*\d+(?:\.\d+)?", re.IGNORECASE, "Ungrounded evaluation score not in user input"),
-            (r"\b\d+[-\u2010-\u2012\u2212\s]+(?:character|char|token|word|byte)s?\b", re.IGNORECASE, "Ungrounded chunk size/overlap parameter not in user input"),
-            (r"\bk\s*=\s*\d+\b|\btop[-\u2010-\u2012\u2212]\d+\b", re.IGNORECASE, "Ungrounded top-k value not in user input"),
-            (r"\b\d+[-\u2010-\u2012\u2212\s]*(?:dimensional|dim)\b|\bdimensions?\s*(?:of|=|:)?\s*\d+\b", re.IGNORECASE, "Ungrounded embedding dimension not in user input"),
             (r"\b(?:IndexFlatL2|IndexFlatIP|IndexIVFFlat|flat\s+index|IVF(?:PQ|Flat)?\s+index|HNSW\s+index|Annoy\s+index)\b", re.IGNORECASE, "Ungrounded vector index type not in user input"),
-            (r"\b\d[\d,]*\s+(?:students?|users?|participants?|subjects?|respondents?|volunteers?|patients?)\b", re.IGNORECASE, "Ungrounded study sample size not in user input"),
             (r"\b(?:PyMuPDF|fitz|PyPDF2|pypdf|pdfplumber|pdfminer|Tesseract|Docker|Kubernetes|Podman|Redis|PostgreSQL|MySQL|SQLite|MongoDB|Nginx|Gunicorn|Uvicorn|ChromaDB|Pinecone|Weaviate|Milvus|Qdrant|Streamlit|Gradio|Flask|Django|Celery|Kafka|Raspbian|TensorRT|ONNX|PyTorch|Keras|scikit-learn|SciPy|Pandas|NumPy|HuggingFace|MLflow)\b", re.IGNORECASE, "Unlisted tool or library not in user Technologies"),
         ]
 
@@ -355,15 +350,16 @@ class ReviewerAgent(BaseAgent):
         seen_errors: set[Tuple[str, str]] = set()
 
         def _add_error(reason: str, token: str, sent: str) -> None:
-            key = (_norm_for_grounding(token), reason)
-            if key not in seen_errors:
-                seen_errors.add(key)
-                warnings.append(
-                    ReviewWarning(
-                        severity="error",
-                        message=f"{reason}: '{token}'. Sentence: \"{sent}\"",
-                    )
+            norm_tok = _norm_for_grounding(token)
+            if (norm_tok, sent) in {(k[0], k[1]) for k in seen_errors}:
+                return
+            seen_errors.add((norm_tok, sent))
+            warnings.append(
+                ReviewWarning(
+                    severity="error",
+                    message=f"{reason}: '{token}'. Sentence: \"{sent}\"",
                 )
+            )
 
         for sec_name, text in sections_to_scan:
             sec_lower = sec_name.lower()
@@ -371,60 +367,32 @@ class ReviewerAgent(BaseAgent):
                 if not sent:
                     continue
 
-                # Mask citations, placeholders, Fig/Table/Section refs, years, and 224x224 dims before scanning numbers
-                scan_s = sent
-                for allow_pat in (
-                    r"\[[^\]]+\]",
-                    r"(?:Fig\.|Figure|Table|Section)\s*\d+\b",
-                    r"\b(?:19|20)\d{2}\b",
-                    r"\b\d+\s*[x×]\s*\d+\b",
-                ):
-                    scan_s = re.sub(allow_pat, " ", scan_s, flags=re.IGNORECASE)
+                cited_norm, cited_compact = build_sentence_citation_allowlist(sent, literature)
 
-                # 1. Explicit pattern checks
-                for pat, fl, reason in specific_checks:
+                def _is_grounded_in_sent(tok: str) -> bool:
+                    return is_token_grounded(tok, allowed_norm, allowed_compact) or (
+                        bool(cited_norm) and is_token_grounded(tok, cited_norm, cited_compact)
+                    )
+
+                # 1. Primary domain-independent allow-list extraction
+                for item in extract_concrete_specifics(sent):
+                    if not is_specific_allowed(item, allowed_norm, allowed_compact, cited_norm, cited_compact):
+                        _add_error(item.reason, item.text, sent)
+
+                # 2. Backup blocklist & legacy phrasing patterns
+                scan_s = re.sub(r"\[TO BE FILLED:[^\]]*\]", " ", sent, flags=re.IGNORECASE)
+                for pat, fl, reason in backup_checks:
                     for m in re.finditer(pat, scan_s, fl):
                         tok = m.group(0).strip()
-                        if "top-1" in tok.lower() and "top-k" in reason.lower():
-                            continue
-                        if not is_token_grounded(tok, allowed_norm, allowed_compact):
+                        if not _is_grounded_in_sent(tok):
                             _add_error(reason, tok, sent)
 
-                # 2. Version strings (e.g. Python 3.10)
-                for vm in re.finditer(
-                    r"\b([A-Za-z][A-Za-z0-9+#._-]{1,24})\s+(v?\d+\.\d+(?:\.\d+)?|v?\d+\.x)\b(?!\s*(?:%|MB|GB|KB|MiB|GiB|TB|kB|ms|msec))",
-                    scan_s,
-                    re.IGNORECASE,
-                ):
-                    tool_word = vm.group(1)
-                    if tool_word.lower() in _VERSION_STOPWORDS:
-                        continue
-                    full_v = vm.group(0).strip()
-                    if not is_token_grounded(full_v, allowed_norm, allowed_compact):
-                        _add_error("Ungrounded software version not in user input", full_v, sent)
-
-                # 3. Hyphenated model identifiers (e.g. all-MiniLM-L6-v2, MobileNetV3-small)
-                for hm in re.finditer(r"\b([A-Za-z][A-Za-z0-9]*(?:[-\u2010-\u2012][A-Za-z0-9]+){1,4})\b", scan_s):
-                    tok = hm.group(1)
-                    if _is_hyphenated_model_id(tok) and not is_token_grounded(tok, allowed_norm, allowed_compact):
-                        _add_error("Ungrounded model identifier not in user input", tok, sent)
-
-                # 4. Generic CamelCase tool/library identifiers
-                for cm in re.finditer(r"\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b", scan_s):
-                    tok = cm.group(1)
-                    if tok.lower() not in _NON_TOOL_CAMELCASE and not is_token_grounded(tok, allowed_norm, allowed_compact):
-                        _add_error("Unlisted CamelCase tool or model name not in user input", tok, sent)
-
-                # 5. Standalone ungrounded Arabic numbers (after specific rules, check remaining standalone numbers)
-                for nm in re.finditer(r"(?<![A-Za-z0-9_.\-])\d+(?:\.\d+)?(?![A-Za-z0-9_.\-])", scan_s):
-                    tok = nm.group(0)
-                    if not is_token_grounded(tok, allowed_norm, allowed_compact):
-                        _add_error("Ungrounded standalone numeric value not in user input", tok, sent)
-
-                # 6. Comparative claims & invented outcome claims when Results is blank
+                # 3. Comparative claims & invented outcome claims when Results is blank
                 for cm in re.finditer(comp_pat, sent, re.IGNORECASE):
                     claim = cm.group(0).strip()
-                    if not (has_results and _norm_for_grounding(claim) in results_norm):
+                    cited_has = bool(cited_norm) and is_token_grounded(claim, cited_norm, cited_compact)
+                    results_has = has_results and _norm_for_grounding(claim) in results_norm
+                    if not (results_has or ("related" in sec_lower and cited_has)):
                         _add_error("Unsupported comparative claim not backed by user Results", claim, sent)
 
                 if not has_results and "related" not in sec_lower:
