@@ -280,6 +280,29 @@ export async function uploadCustomDiagram(paperId, file, caption = '') {
   return res.json();
 }
 
+export async function paraphraseSentence(paperId, sectionName, sentence) {
+  const res = await fetch(
+    `${API_BASE}/${encodeURIComponent(paperId)}/paraphrase-sentence`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        section_name: sectionName,
+        sentence,
+      }),
+    },
+  );
+  if (!res.ok) {
+    let detail = `Paraphrase failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
 /**
  * Build the JSON payload from form state.
  * Converts technologies string to array, nullifies empty optional fields.

@@ -253,6 +253,57 @@ class WriterAgent(BaseAgent):
         out_sec.user_edited = False
         return None, out_sec
 
+    async def paraphrase_sentence(
+        self,
+        sentence: str,
+        input_data: ResearchPaperInput,
+        literature: LiteratureOutput,
+        section_name: str = "",
+    ) -> str:
+        """
+        Rewrite a single flagged sentence in fresh academic phrasing using only
+        the Approved Fact Sheet, preserving its original [n] citation markers
+        and enforcing grounding on the rewritten sentence.
+        """
+        fact_sheet_text = format_fact_sheet_for_prompt(extract_fact_sheet(input_data))
+        sys_prompt = (
+            "You are revising a single sentence in an IEEE research paper draft to eliminate verbatim overlap. "
+            "Rewrite ONLY the given sentence in clear, original third-person academic prose.\n"
+            "STRICT RULES:\n"
+            "1. Keep the factual meaning anchored to the Approved Fact Sheet.\n"
+            "2. Preserve any existing citation numbers [n] present in the input sentence.\n"
+            "3. NEVER invent metrics, numbers, dataset names, libraries, tools, or outcomes not in the Fact Sheet or original sentence.\n"
+            "4. Output ONLY the single rewritten sentence (plain text, no quotes, no JSON, no preamble)."
+        )
+        user_prompt = (
+            f"{fact_sheet_text}\n\n"
+            f"Section: {section_name or 'Body'}\n"
+            f"Original sentence to paraphrase:\n{sentence.strip()}\n\n"
+            "Return ONLY the paraphrased single sentence:"
+        )
+        raw = await chat_complete(
+            system_prompt=sys_prompt,
+            user_prompt=user_prompt,
+            temperature=0.35,
+            max_tokens=512,
+        )
+        rewritten = (raw or "").strip().strip('"').strip("'").strip()
+        rewritten = re.sub(r"\s+", " ", rewritten)
+        if not rewritten:
+            return sentence
+
+        valid_nums = {p.ref_number for p in literature.papers}
+        safe_sec_name = "II. Related Work" if "related" in (section_name or "").lower() else "III. Body"
+        temp = WriterOutput(
+            abstract="",
+            index_terms=[],
+            sections=[DraftSection(section_name=safe_sec_name, content=rewritten, is_placeholder=False)],
+        )
+        temp = self._sanitize_citations(temp, valid_nums)
+        temp = self._enforce_grounding(temp, input_data, literature=literature)
+        cleaned = (temp.sections[0].content or "").strip() if temp.sections else ""
+        return cleaned or rewritten
+
     # ── helpers ───────────────────────────────────────────────────────────────
 
     def _build_prompt(

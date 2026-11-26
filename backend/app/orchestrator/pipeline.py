@@ -31,6 +31,7 @@ from app.agents.reviewer_agent import ReviewerAgent
 from app.diagrams import render
 from app.schemas.paper import FigureItem
 from app.services.paper_store import save_paper_record
+from app.services.similarity import compute_similarity_report
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +204,12 @@ async def run_pipeline(
             "warnings":      [{"severity": w.severity, "message": w.message, "section": w.section} for w in review.warnings],
         })
 
+        similarity_report = await compute_similarity_report(
+            draft.abstract,
+            draft.sections,
+            literature.papers,
+        )
+
         # ── Build final response ──────────────────────────────────────────────
         docx_url  = f"/papers/download/{paper_id}/docx"
         latex_url = f"/papers/download/{paper_id}/latex"
@@ -217,6 +224,7 @@ async def run_pipeline(
             sections=draft.sections,
             references=literature.papers,
             reviewer_report=review,
+            similarity_report=similarity_report,
             docx_url=docx_url,
             latex_url=latex_url,
             pdf_url=pdf_url,

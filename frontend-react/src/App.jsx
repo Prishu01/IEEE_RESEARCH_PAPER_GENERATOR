@@ -10,6 +10,7 @@ import PaperPreview from './components/PaperPreview';
 import SectionEditor from './components/SectionEditor';
 import FigureManager from './components/FigureManager';
 import DiagramEditor from './components/DiagramEditor';
+import SimilarityReport from './components/SimilarityReport';
 import ExportActions from './components/ExportActions';
 import HistoryPage from './components/HistoryPage';
 import PlaceholderPage from './components/PlaceholderPage';
@@ -270,6 +271,14 @@ function GeneratePage() {
         <div className="card card-sm">
           <div className="card-title">System Diagram Editor</div>
           <DiagramEditor paper={paper} onPaperUpdated={setPaper} />
+        </div>
+      )}
+
+      {/* ── Similarity Check Report ──────────────────────────────────── */}
+      {paper?.similarity_report && (
+        <div className="card card-sm">
+          <div className="card-title">Internal Similarity Check</div>
+          <SimilarityReport paper={paper} onPaperUpdated={setPaper} />
         </div>
       )}
 

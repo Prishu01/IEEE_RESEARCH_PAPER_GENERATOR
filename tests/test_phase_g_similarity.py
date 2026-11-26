@@ -1,0 +1,261 @@
+"""
+Phase G Tests — Similarity Check (Offline 6-Gram + Gemini/TF-IDF Cosine),
+Disclaimer Integrity, and Flagged Sentence Paraphrase Endpoint
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import docx
+from fastapi.testclient import TestClient
+
+import main
+from app.schemas.paper import (
+    DraftSection,
+    GeneratedPaperResponse,
+    PaperReference,
+    ResearchPaperInput,
+    ReviewerOutput,
+)
+from app.services import paper_store
+from app.services.similarity import SIMILARITY_DISCLAIMER, compute_similarity_report
+
+
+def test_copied_sentence_flagged_and_original_not_flagged_offline():
+    """Offline 6-gram + TF-IDF cosine flags a copied sentence while leaving original sentences unflagged."""
+    refs = [
+        PaperReference(
+            ref_number=1,
+            title="Industrial Wireless Sensor Packet Screening",
+            abstract=(
+                "Edge sensor telemetry nodes frequently experience packet drop during "
+                "wireless interference bursts across industrial deployments."
+            ),
+            authors=["A. Rao"],
+            year=2023,
+            source_api="openalex",
+        ),
+        PaperReference(
+            ref_number=2,
+            title="Low-Power Transformer Compression",
+            abstract="Quantizing multi-head attention weights reduces memory footprint on microcontrollers.",
+            authors=["B. Lin"],
+            year=2024,
+            source_api="arxiv",
+        ),
+    ]
+    copied = (
+        "Edge sensor telemetry nodes frequently experience packet drop during "
+        "wireless interference bursts across industrial deployments [1]."
+    )
+    original = (
+        "Our modular FastAPI service stores structured CSV records inside local tables "
+        "for downstream batch inspection."
+    )
+    sections = [
+        DraftSection(section_name="I. Introduction", content=f"{copied} {original}", is_placeholder=False),
+        DraftSection(section_name="V. Results and Discussion", content="Metrics remain [TO BE FILLED: accuracy value].", is_placeholder=True),
+    ]
+    report = asyncio.run(
+        compute_similarity_report(
+            "This draft presents a telemetry ingestion tool for local operators.",
+            sections,
+            refs,
+            allow_embeddings=False,
+        )
+    )
+
+    assert report.disclaimer == SIMILARITY_DISCLAIMER
+    assert "6-gram" in report.method_used
+    assert "TF-IDF cosine" in report.method_used
+    assert report.total_flagged == 1
+    assert len(report.flagged_sentences) == 1
+    flagged = report.flagged_sentences[0]
+    assert flagged.section_name == "I. Introduction"
+    assert flagged.sentence == copied
+    assert flagged.matched_ref_number == 1
+    assert flagged.matched_ngrams >= 3
+    assert flagged.ngram_overlap >= 0.25
+    assert all(original not in f.sentence for f in report.flagged_sentences)
+
+
+def test_gemini_embeddings_used_when_available_and_falls_back_on_error():
+    """Gemini embeddings drive semantic similarity when enabled, and errors fall back cleanly to TF-IDF."""
+    refs = [
+        PaperReference(
+            ref_number=1,
+            title="Automated Urban Traffic Counting",
+            abstract="Roadside millimeter-wave counters aggregate multi-lane vehicle velocities continuously.",
+            authors=["C. Park"],
+            year=2022,
+            source_api="crossref",
+        ),
+    ]
+    # Zero 6-gram lexical overlap, so only semantic similarity can flag s1
+    s1 = "Street-level radar units summarize highway automobile speeds across adjacent corridors."
+    s2 = "Separate laboratory checklists track hardware cable labels before field installation."
+    sections = [
+        DraftSection(section_name="II. Related Work", content=f"{s1} {s2}", is_placeholder=False),
+    ]
+
+    # Orders sent to embed_content: [abstract(0), s1(1), s2(2), ref1(3)]
+    fake_vectors = [
+        SimpleNamespace(values=[0.0, 1.0, 0.0]),  # abstract
+        SimpleNamespace(values=[1.0, 0.0, 0.0]),  # s1 -> cosine 1.0 with ref1
+        SimpleNamespace(values=[0.0, 1.0, 0.0]),  # s2 -> cosine 0.0 with ref1
+        SimpleNamespace(values=[1.0, 0.0, 0.0]),  # ref1
+    ]
+    fake_models = SimpleNamespace(embed_content=AsyncMock(return_value=SimpleNamespace(embeddings=fake_vectors)))
+    fake_client = SimpleNamespace(aio=SimpleNamespace(models=fake_models))
+
+    with patch("app.services.similarity.settings.gemini_api_key", "AIzaTestKeyForSimilarity12345"), \
+         patch("google.genai.Client", return_value=fake_client):
+        emb_report = asyncio.run(
+            compute_similarity_report(
+                "Completely distinct overview text.",
+                sections,
+                refs,
+                allow_embeddings=True,
+            )
+        )
+
+    assert "Gemini embeddings" in emb_report.method_used
+    assert emb_report.total_flagged == 1
+    assert emb_report.flagged_sentences[0].sentence == s1
+    assert emb_report.flagged_sentences[0].semantic_score >= 0.99
+
+    # Error path must fall back cleanly to TF-IDF cosine without raising
+    failing_models = SimpleNamespace(embed_content=AsyncMock(side_effect=RuntimeError("429 quota exceeded")))
+    failing_client = SimpleNamespace(aio=SimpleNamespace(models=failing_models))
+    with patch("app.services.similarity.settings.gemini_api_key", "AIzaTestKeyForSimilarity12345"), \
+         patch("google.genai.Client", return_value=failing_client):
+        fb_report = asyncio.run(
+            compute_similarity_report(
+                "Completely distinct overview text.",
+                sections,
+                refs,
+                allow_embeddings=True,
+            )
+        )
+
+    assert "TF-IDF cosine" in fb_report.method_used
+    assert fb_report.total_flagged == 0
+
+
+def test_paraphrase_endpoint_replaces_only_target_keeps_user_edits_and_refreshes_exports():
+    """POST /paraphrase-sentence rewrites one flagged sentence, grounds it, preserves user edits, and updates exports."""
+    paper_id = str(uuid.uuid4())
+    out_dir = Path(__file__).resolve().parents[1] / "outputs" / paper_id
+
+    copied = (
+        "Edge sensor telemetry nodes frequently experience packet drop during "
+        "wireless interference bursts across industrial deployments [1]."
+    )
+    inp = ResearchPaperInput(
+        title="Grounded FastAPI Telemetry Pipeline",
+        problem_statement="Factory sensor streams lose telemetry frames under radio interference.",
+        description="A FastAPI ingestion tool for edge telemetry logs.",
+        technologies=["FastAPI", "Python"],
+        dataset="FactoryTrace-20",
+        methodology="FastAPI validates telemetry CSV records cleanly.",
+    )
+    refs = [
+        PaperReference(
+            ref_number=1,
+            title="Industrial Wireless Sensor Packet Screening",
+            abstract=(
+                "Edge sensor telemetry nodes frequently experience packet drop during "
+                "wireless interference bursts across industrial deployments."
+            ),
+            authors=["A. Rao"],
+            year=2023,
+            source_api="openalex",
+        ),
+    ]
+    sections = [
+        DraftSection(section_name="I. Introduction", content=copied, is_placeholder=False),
+        DraftSection(section_name="III. Methodology", content="FastAPI validates FactoryTrace-20 cleanly.", is_placeholder=False),
+        DraftSection(
+            section_name="IV. Results and Discussion",
+            content="User benchmark recorded validation accuracy 91.2% on FactoryTrace-20.",
+            is_placeholder=False,
+            user_edited=True,
+        ),
+        DraftSection(section_name="V. Conclusion", content="Summarizes grounded pipeline.", is_placeholder=False),
+    ]
+    resp = GeneratedPaperResponse(
+        paper_id=paper_id,
+        title=inp.title,
+        abstract=" ".join(["summary"] * 100) + ". Uses FastAPI and Python [1].",
+        index_terms=["FastAPI", "Python"],
+        sections=sections,
+        references=refs,
+        reviewer_report=ReviewerOutput(passed=True, warnings=[]),
+        storage_mode="temporary",
+    )
+    asyncio.run(
+        paper_store.save_paper_record(
+            paper_id,
+            {
+                "paper_id": paper_id,
+                "title": inp.title,
+                "input_data": inp.model_dump(),
+                "paper": resp.model_dump(),
+                "original_abstract": resp.abstract,
+                "original_sections": [s.model_dump() for s in sections],
+                "all_references": [r.model_dump() for r in refs],
+            },
+        )
+    )
+
+    async def fake_chat_complete(**kwargs):
+        # Deliberately include an unlisted library & invented metric so grounding proves active on paraphrase
+        return "Factory telemetry collectors face connectivity interruptions in FastAPI deployments using Redis at 98.5% [1]."
+
+    try:
+        with patch("app.services.paper_store.get_db", return_value=None), \
+             patch("app.agents.writer_agent.chat_complete", side_effect=fake_chat_complete), \
+             patch("app.services.similarity._is_real_key", return_value=False):
+            client = TestClient(main.app)
+            res = client.post(
+                f"/papers/{paper_id}/paraphrase-sentence",
+                json={"section_name": "I. Introduction", "sentence": copied},
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+
+            intro_text = body["sections"][0]["content"]
+            assert copied not in intro_text
+            assert "Factory telemetry collectors" in intro_text
+            # Hallucinated Redis & 98.5% stripped by Fact Sheet grounding on paraphrase!
+            assert "Redis" not in intro_text
+            assert "98.5%" not in intro_text
+
+            # User edit in Results survives completely untouched
+            results_sec = body["sections"][2]
+            assert results_sec["user_edited"] is True
+            assert "validation accuracy 91.2%" in results_sec["content"]
+
+            # Similarity report updated & 0 flagged remaining
+            sim = body["similarity_report"]
+            assert sim["total_flagged"] == 0
+            assert sim["disclaimer"] == SIMILARITY_DISCLAIMER
+            assert "TF-IDF cosine" in sim["method_used"]
+
+            # All 4 exported formats contain the paraphrased intro & user edit
+            doc = docx.Document(str(out_dir / f"{paper_id}.docx"))
+            doc_text = "\n".join(p.text for p in doc.paragraphs)
+            assert "Factory telemetry collectors" in doc_text
+            assert "validation accuracy 91.2%" in doc_text
+            assert "Factory telemetry collectors" in (out_dir / f"{paper_id}.tex").read_text(encoding="utf-8")
+            assert "validation accuracy 91.2%" in (out_dir / f"{paper_id}.md").read_text(encoding="utf-8")
+    finally:
+        paper_store.clear_memory_store()
+        if out_dir.exists():
+            shutil.rmtree(out_dir, ignore_errors=True)

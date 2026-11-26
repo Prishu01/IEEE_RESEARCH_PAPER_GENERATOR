@@ -179,6 +179,39 @@ class FigureItem(BaseModel):
 
 # ── Final response ─────────────────────────────────────────────────────────────
 
+class FlaggedSentence(BaseModel):
+    section_name: str
+    sentence: str
+    ngram_overlap: float = 0.0
+    matched_ngrams: int = 0
+    semantic_score: float = 0.0
+    matched_ref_number: Optional[int] = None
+    matched_ref_title: str = ""
+    reason: str = ""
+
+
+class SectionSimilarityReport(BaseModel):
+    section_name: str
+    total_sentences: int = 0
+    flagged_count: int = 0
+    max_ngram_overlap: float = 0.0
+    max_semantic_score: float = 0.0
+    flagged_sentences: List[FlaggedSentence] = Field(default_factory=list)
+
+
+class SimilarityReport(BaseModel):
+    method_used: str
+    disclaimer: str
+    total_flagged: int = 0
+    sections: List[SectionSimilarityReport] = Field(default_factory=list)
+    flagged_sentences: List[FlaggedSentence] = Field(default_factory=list)
+
+
+class ParaphraseSentenceRequest(BaseModel):
+    section_name: str = Field(..., min_length=2)
+    sentence: str = Field(..., min_length=5)
+
+
 class GeneratedPaperResponse(BaseModel):
     paper_id: str
     title: str
@@ -187,6 +220,7 @@ class GeneratedPaperResponse(BaseModel):
     sections: List[DraftSection]
     references: List[PaperReference]
     reviewer_report: ReviewerOutput
+    similarity_report: Optional[SimilarityReport] = None
     docx_url: Optional[str] = None
     latex_url: Optional[str] = None
     pdf_url: Optional[str] = None

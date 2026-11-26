@@ -13,6 +13,7 @@ Endpoints:
 
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -35,6 +36,7 @@ from app.schemas.paper import (
     LiteratureOutput,
     PaperReference,
     PaperUpdateRequest,
+    ParaphraseSentenceRequest,
     RegenerateSectionRequest,
     ResearchPaperInput,
     WriterOutput,
@@ -47,6 +49,7 @@ from app.services.figures import (
 )
 from app.services.history_service import list_papers, get_paper, delete_paper
 from app.services.paper_store import get_paper_record, save_paper_record
+from app.services.similarity import compute_similarity_report
 
 router = APIRouter(prefix="/papers", tags=["Research Papers"])
 
@@ -206,6 +209,12 @@ async def _rebuild_exports_and_review(
     paper_dict["sections"] = [s.model_dump() for s in writer_out.sections]
     paper_dict["references"] = [r.model_dump() for r in literature.papers]
     paper_dict["reviewer_report"] = review.model_dump()
+    sim_report = await compute_similarity_report(
+        writer_out.abstract,
+        writer_out.sections,
+        literature.papers,
+    )
+    paper_dict["similarity_report"] = sim_report.model_dump()
     paper_dict["pdf_method"] = file_paths.get("pdf_method", paper_dict.get("pdf_method", "reportlab"))
     paper_dict["docx_url"] = f"/papers/download/{paper_id}/docx"
     paper_dict["latex_url"] = f"/papers/download/{paper_id}/latex"
@@ -256,15 +265,7 @@ async def update_paper_sections(paper_id: str, req: PaperUpdateRequest):
         new_sections = old_sections
 
     # Align citations using current active references (append unused pool refs cleanly after)
-    active_refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
-    all_refs = [PaperReference(**r) for r in (record.get("all_references") or paper_dict.get("references", []))]
-    active_keys = {(r.title.lower(), r.year) for r in active_refs}
-    max_num = max((r.ref_number for r in active_refs), default=0)
-    merged_pool = list(active_refs)
-    for r in all_refs:
-        if (r.title.lower(), r.year) not in active_keys:
-            max_num += 1
-            merged_pool.append(r.model_copy(update={"ref_number": max_num}))
+    merged_pool = _merge_reference_pool(paper_dict, record)
 
     writer_out = WriterOutput(abstract=new_abstract, index_terms=new_index_terms, sections=new_sections)
     aligned_writer, aligned_lit = align_citations_and_references(
@@ -276,6 +277,20 @@ async def update_paper_sections(paper_id: str, req: PaperUpdateRequest):
 
     updated_paper = await _rebuild_exports_and_review(record, aligned_writer, aligned_lit)
     return GeneratedPaperResponse(**updated_paper)
+
+
+def _merge_reference_pool(paper_dict: Dict[str, Any], record: Dict[str, Any]) -> List[PaperReference]:
+    """Combine active references with stored extra pool references while preserving active ref numbers."""
+    active_refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
+    all_refs = [PaperReference(**r) for r in (record.get("all_references") or paper_dict.get("references", []))]
+    active_keys = {(r.title.lower(), r.year) for r in active_refs}
+    max_num = max((r.ref_number for r in active_refs), default=0)
+    merged_pool = list(active_refs)
+    for r in all_refs:
+        if (r.title.lower(), r.year) not in active_keys:
+            max_num += 1
+            merged_pool.append(r.model_copy(update={"ref_number": max_num}))
+    return merged_pool
 
 
 @router.post("/{paper_id}/regenerate-section", response_model=GeneratedPaperResponse)
@@ -296,15 +311,7 @@ async def regenerate_paper_section(paper_id: str, req: RegenerateSectionRequest)
     cur_sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
     cur_abstract = paper_dict.get("abstract", "")
 
-    active_refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
-    all_refs = [PaperReference(**r) for r in (record.get("all_references") or paper_dict.get("references", []))]
-    active_keys = {(r.title.lower(), r.year) for r in active_refs}
-    max_num = max((r.ref_number for r in active_refs), default=0)
-    merged_pool = list(active_refs)
-    for r in all_refs:
-        if (r.title.lower(), r.year) not in active_keys:
-            max_num += 1
-            merged_pool.append(r.model_copy(update={"ref_number": max_num}))
+    merged_pool = _merge_reference_pool(paper_dict, record)
 
     writer = WriterAgent()
     regen_abs, regen_sec = await writer.regenerate_section(
@@ -337,6 +344,90 @@ async def regenerate_paper_section(paper_id: str, req: RegenerateSectionRequest)
         cur_sections = updated_secs
         paper_dict["original_sections"] = [s.model_dump() for s in orig_secs]
         record["original_sections"] = [s.model_dump() for s in orig_secs]
+
+    writer_out = WriterOutput(
+        abstract=cur_abstract,
+        index_terms=paper_dict.get("index_terms", []),
+        sections=cur_sections,
+    )
+    aligned_writer, aligned_lit = align_citations_and_references(
+        writer_out, LiteratureOutput(papers=merged_pool, query_used=[])
+    )
+    for s_orig, s_aligned in zip(cur_sections, aligned_writer.sections):
+        s_aligned.user_edited = s_orig.user_edited
+
+    updated_paper = await _rebuild_exports_and_review(record, aligned_writer, aligned_lit)
+    return GeneratedPaperResponse(**updated_paper)
+
+
+@router.post("/{paper_id}/paraphrase-sentence", response_model=GeneratedPaperResponse)
+async def paraphrase_paper_sentence(paper_id: str, req: ParaphraseSentenceRequest):
+    """
+    Paraphrase a single flagged sentence in the specified section (or Abstract)
+    while keeping all other text and user edits untouched, then recompute
+    similarity, reviewer checks, and exports.
+    """
+    record = await get_paper_record(paper_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if not record.get("input_data"):
+        raise HTTPException(status_code=400, detail="Original input facts unavailable for paraphrasing")
+
+    input_data = ResearchPaperInput(**record["input_data"])
+    paper_dict = record["paper"]
+    cur_sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
+    cur_abstract = paper_dict.get("abstract", "")
+
+    merged_pool = _merge_reference_pool(paper_dict, record)
+
+    def _replace_sentence_in_text(text: str, old_sent: str, new_sent: str) -> Optional[str]:
+        if old_sent in text:
+            return text.replace(old_sent, new_sent, 1)
+        old_compact = " ".join(old_sent.split())
+        if not old_compact:
+            return None
+        pattern = r"\s+".join(re.escape(part) for part in old_compact.split())
+        m = re.search(pattern, text)
+        if m:
+            return text[:m.start()] + new_sent + text[m.end():]
+        return None
+
+    target = req.sentence.strip()
+    is_abs = req.section_name.strip().lower() == "abstract"
+
+    # Verify target sentence exists before calling LLM
+    if is_abs:
+        if _replace_sentence_in_text(cur_abstract, target, target) is None:
+            raise HTTPException(status_code=404, detail="Target sentence not found in Abstract")
+    else:
+        found_idx: Optional[int] = None
+        for idx, s in enumerate(cur_sections):
+            if s.section_name.lower() == req.section_name.strip().lower():
+                if _replace_sentence_in_text(s.content, target, target) is not None:
+                    found_idx = idx
+                    break
+        if found_idx is None:
+            raise HTTPException(status_code=404, detail=f"Target sentence not found in '{req.section_name}'")
+
+    writer = WriterAgent()
+    paraphrased = await writer.paraphrase_sentence(
+        target,
+        input_data,
+        LiteratureOutput(papers=merged_pool, query_used=[]),
+        section_name=req.section_name,
+    )
+
+    if is_abs:
+        updated_abs = _replace_sentence_in_text(cur_abstract, target, paraphrased)
+        if updated_abs is not None:
+            cur_abstract = updated_abs
+    else:
+        cur_sections[found_idx] = DraftSection(
+            section_name=cur_sections[found_idx].section_name,
+            content=_replace_sentence_in_text(cur_sections[found_idx].content, target, paraphrased) or cur_sections[found_idx].content,
+            is_placeholder=cur_sections[found_idx].is_placeholder,
+            user_edited=cur_sections[found_idx].user_edited,
+        )
 
     writer_out = WriterOutput(
         abstract=cur_abstract,
