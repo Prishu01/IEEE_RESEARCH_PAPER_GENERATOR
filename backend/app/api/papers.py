@@ -25,6 +25,7 @@ from app.agents.diagram_agent import normalize_diagram_type, validate_diagram_sp
 from app.agents.formatter_agent import FormatterAgent
 from app.agents.reviewer_agent import ReviewerAgent
 from app.agents.writer_agent import WriterAgent, align_citations_and_references
+from app.core.logging_config import redact_secrets
 from app.diagrams import render as render_diagram
 from app.orchestrator.pipeline import run_pipeline
 from app.schemas.paper import (
@@ -314,13 +315,16 @@ async def regenerate_paper_section(paper_id: str, req: RegenerateSectionRequest)
     merged_pool = _merge_reference_pool(paper_dict, record)
 
     writer = WriterAgent()
-    regen_abs, regen_sec = await writer.regenerate_section(
-        req.section_name,
-        input_data,
-        LiteratureOutput(papers=merged_pool, query_used=[]),
-        cur_sections,
-        current_abstract=cur_abstract,
-    )
+    try:
+        regen_abs, regen_sec = await writer.regenerate_section(
+            req.section_name,
+            input_data,
+            LiteratureOutput(papers=merged_pool, query_used=[]),
+            cur_sections,
+            current_abstract=cur_abstract,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=redact_secrets(str(exc)) or type(exc).__name__)
 
     if regen_abs is not None:
         cur_abstract = regen_abs
@@ -410,12 +414,15 @@ async def paraphrase_paper_sentence(paper_id: str, req: ParaphraseSentenceReques
             raise HTTPException(status_code=404, detail=f"Target sentence not found in '{req.section_name}'")
 
     writer = WriterAgent()
-    paraphrased = await writer.paraphrase_sentence(
-        target,
-        input_data,
-        LiteratureOutput(papers=merged_pool, query_used=[]),
-        section_name=req.section_name,
-    )
+    try:
+        paraphrased = await writer.paraphrase_sentence(
+            target,
+            input_data,
+            LiteratureOutput(papers=merged_pool, query_used=[]),
+            section_name=req.section_name,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=redact_secrets(str(exc)) or type(exc).__name__)
 
     if is_abs:
         updated_abs = _replace_sentence_in_text(cur_abstract, target, paraphrased)

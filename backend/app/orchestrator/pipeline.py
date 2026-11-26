@@ -29,6 +29,7 @@ from app.agents.diagram_agent import DiagramAgent
 from app.agents.formatter_agent import FormatterAgent
 from app.agents.reviewer_agent import ReviewerAgent
 from app.diagrams import render
+from app.core.logging_config import redact_secrets
 from app.schemas.paper import FigureItem
 from app.services.paper_store import save_paper_record
 from app.services.similarity import compute_similarity_report
@@ -266,12 +267,12 @@ async def run_pipeline(
         yield _event(STAGE_DONE, "completed", response.model_dump())
 
     except asyncio.TimeoutError as exc:
-        msg = str(exc) or type(exc).__name__
+        msg = redact_secrets(str(exc) or type(exc).__name__)
         logger.error("Pipeline timeout | paper_id=%s | %s", paper_id, msg)
         yield _event(STAGE_ERROR, "error", {"message": f"Stage timed out: {msg}"})
     except Exception as exc:
-        msg = str(exc) or type(exc).__name__
-        logger.exception("Pipeline error | paper_id=%s | %s", paper_id, msg)
+        msg = redact_secrets(str(exc) or type(exc).__name__)
+        logger.error("Pipeline error | paper_id=%s | %s", paper_id, msg)
         yield _event(STAGE_ERROR, "error", {"message": msg})
 
 

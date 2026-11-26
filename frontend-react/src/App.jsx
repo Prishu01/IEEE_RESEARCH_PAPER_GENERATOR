@@ -3,6 +3,7 @@ import './App.css';
 
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
+import DisclosureBanner from './components/DisclosureBanner';
 import ProjectForm from './components/ProjectForm';
 import ProgressStepper from './components/ProgressStepper';
 import AgentWorkflow from './components/AgentWorkflow';
@@ -156,6 +157,7 @@ function GeneratePage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      <DisclosureBanner />
 
       {/* ── Project Details Form ─────────────────────────────────────── */}
       <div className="card">
