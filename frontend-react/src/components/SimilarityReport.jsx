@@ -15,6 +15,7 @@ export default function SimilarityReport({ paper, onPaperUpdated }) {
   const report = paper.similarity_report;
   const sections = report.sections || [];
   const flaggedList = report.flagged_sentences || [];
+  const similarTopicList = report.similar_topic_sentences || [];
 
   const handleParaphrase = async (item, idx) => {
     const key = `${item.section_name}::${idx}`;
@@ -73,16 +74,21 @@ export default function SimilarityReport({ paper, onPaperUpdated }) {
         <div>
           <strong>Method used:</strong> {report.method_used}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontWeight: 600, flexWrap: 'wrap' }}>
           {report.total_flagged > 0 ? (
             <span style={{ color: '#B45309', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <AlertTriangle size={15} />
-              {report.total_flagged} flagged sentence(s)
+              {report.total_flagged} high-overlap sentence(s)
             </span>
           ) : (
             <span style={{ color: 'var(--success)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <CheckCircle2 size={15} />
               0 high-overlap sentences detected
+            </span>
+          )}
+          {(report.total_similar_topic || 0) > 0 && (
+            <span style={{ color: '#1D4ED8', fontWeight: 500 }}>
+              • {report.total_similar_topic} similar-topic (info)
             </span>
           )}
         </div>
@@ -118,9 +124,10 @@ export default function SimilarityReport({ paper, onPaperUpdated }) {
               <tr style={{ background: 'var(--page-bg)', textAlign: 'left', color: 'var(--text-muted)' }}>
                 <th style={{ padding: '8px 10px' }}>Section</th>
                 <th style={{ padding: '8px 10px' }}>Sentences</th>
-                <th style={{ padding: '8px 10px' }}>Flagged</th>
+                <th style={{ padding: '8px 10px' }}>High Overlap</th>
+                <th style={{ padding: '8px 10px' }}>Similar Topic</th>
                 <th style={{ padding: '8px 10px' }}>Max 6-gram</th>
-                <th style={{ padding: '8px 10px' }}>Max Semantic</th>
+                <th style={{ padding: '8px 10px' }}>Max Topic Similarity</th>
               </tr>
             </thead>
             <tbody>
@@ -137,6 +144,9 @@ export default function SimilarityReport({ paper, onPaperUpdated }) {
                   >
                     {sec.flagged_count}
                   </td>
+                  <td style={{ padding: '7px 10px', color: (sec.similar_topic_count || 0) > 0 ? '#1D4ED8' : 'inherit' }}>
+                    {sec.similar_topic_count || 0}
+                  </td>
                   <td style={{ padding: '7px 10px' }}>{Math.round((sec.max_ngram_overlap || 0) * 100)}%</td>
                   <td style={{ padding: '7px 10px' }}>{(sec.max_semantic_score || 0).toFixed(2)}</td>
                 </tr>
@@ -146,10 +156,10 @@ export default function SimilarityReport({ paper, onPaperUpdated }) {
         </div>
       )}
 
-      {/* Flagged sentences list with paraphrase trigger */}
+      {/* Tier 1: High overlap sentences with paraphrase trigger */}
       {flaggedList.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ fontSize: '0.84rem', fontWeight: 600 }}>Flagged Sentences</div>
+          <div style={{ fontSize: '0.84rem', fontWeight: 600 }}>High Overlap — Paraphrase Recommended</div>
           {flaggedList.map((item, idx) => {
             const key = `${item.section_name}::${idx}`;
             const isBusy = paraphrasingKey === key;
@@ -196,6 +206,49 @@ export default function SimilarityReport({ paper, onPaperUpdated }) {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Tier 2: Similar topic sentences (informational only, no paraphrase action) */}
+      {similarTopicList.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#1E3A8A' }}>
+            Similar Topic — Informational Only
+          </div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+            These sentences share domain topics or technical terminology with retrieved abstracts and are not flagged as copied wording.
+          </div>
+          {similarTopicList.map((item, idx) => (
+            <div
+              key={`${item.section_name}::topic::${idx}`}
+              style={{
+                padding: 12,
+                borderRadius: 'var(--radius)',
+                border: '1px solid #BFDBFE',
+                background: '#EFF6FF',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#1E40AF' }}>
+                  {item.section_name}
+                </span>
+                <span style={{ fontSize: '0.76rem', color: '#1D4ED8' }}>
+                  {item.reason}
+                </span>
+              </div>
+              <div style={{ fontSize: '0.85rem', color: 'var(--text-primary)' }}>
+                “{item.sentence}”
+              </div>
+              {item.matched_ref_title && (
+                <div style={{ fontSize: '0.77rem', color: 'var(--text-muted)' }}>
+                  Closest reference: {item.matched_ref_number ? `[${item.matched_ref_number}] ` : ''}{item.matched_ref_title}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </div>

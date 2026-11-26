@@ -42,8 +42,13 @@ SIMILARITY_DISCLAIMER = (
 NGRAM_N = 6
 _NGRAM_OVERLAP_THRESHOLD = 0.25
 _NGRAM_COUNT_THRESHOLD = 3
-_TFIDF_THRESHOLD = 0.65
-_GEMINI_THRESHOLD = 0.85
+# Calibration-derived thresholds (scratch/calibration_scores.json & prior live gemini-embedding-001 audit):
+# - TF-IDF: copied=0.8700, light_paraphrase=0.3763, heavy_paraphrase=0.1404, unrelated_max=0.0867
+# - Gemini: copied=0.9103, same-topic clean refs=0.5423..0.8826
+_TFIDF_THRESHOLD = 0.35
+_TFIDF_TOPIC_THRESHOLD = 0.12
+_GEMINI_THRESHOLD = 0.90
+_GEMINI_TOPIC_THRESHOLD = 0.78
 
 _STOPWORDS = {
     "the", "a", "an", "and", "or", "but", "if", "while", "of", "in", "on", "at",
@@ -195,6 +200,13 @@ async def _gemini_embedding_matrix(
             return matrix, _GEMINI_EMBED_MODEL
         except Exception as exc:
             last_exc = exc
+            msg_lower = str(exc).lower()
+            if "perday" in msg_lower or "per day" in msg_lower:
+                logger.warning(
+                    "Gemini embeddings daily quota exhausted (%s); falling back to TF-IDF immediately.",
+                    type(exc).__name__,
+                )
+                break
             if _is_rate_limit_error(exc) and attempt < max_attempts:
                 delay = float(2 ** (attempt - 1))
                 logger.warning(
@@ -263,11 +275,13 @@ async def compute_similarity_report(
             used_gemini_model = None
 
     if used_gemini_model:
-        method_used = f"6-gram overlap (primary, offline) + Gemini embeddings cosine ({used_gemini_model})"
+        method_used = f"6-gram overlap (primary, offline) + Gemini embeddings cosine topic similarity ({used_gemini_model})"
         sem_threshold = _GEMINI_THRESHOLD
+        topic_threshold = _GEMINI_TOPIC_THRESHOLD
     else:
-        method_used = "6-gram overlap (primary, offline) + TF-IDF cosine (offline fallback)"
+        method_used = "6-gram overlap (primary, offline) + TF-IDF cosine topic similarity (offline fallback)"
         sem_threshold = _TFIDF_THRESHOLD
+        topic_threshold = _TFIDF_TOPIC_THRESHOLD
         if flat_entries and ref_records:
             sem_matrix = _tfidf_cosine_matrix(
                 [e[1] for e in flat_entries],
@@ -282,10 +296,12 @@ async def compute_similarity_report(
             "max_ngram": 0.0,
             "max_sem": 0.0,
             "flagged": [],
+            "similar_topic": [],
         }
         for name in sec_order
     }
     all_flagged: List[FlaggedSentence] = []
+    all_similar_topic: List[FlaggedSentence] = []
 
     for s_idx, (sec_name, sent_text, s_toks, s_grams) in enumerate(flat_entries):
         bucket = sec_buckets[sec_name]
@@ -325,6 +341,7 @@ async def compute_similarity_report(
             or best_matched_cnt >= _NGRAM_COUNT_THRESHOLD
         )
         sem_flag = best_sem >= sem_threshold
+        topic_flag = (not ngram_flag) and (not sem_flag) and (best_sem >= topic_threshold)
 
         if ngram_flag or sem_flag:
             reasons: List[str] = []
@@ -333,10 +350,11 @@ async def compute_similarity_report(
                     f"{best_matched_cnt} matching 6-gram(s) ({best_ngram_ratio * 100:.0f}% overlap)"
                 )
             if sem_flag:
-                reasons.append(f"semantic similarity {best_sem:.2f}")
+                reasons.append(f"topic similarity {best_sem:.2f}")
             flagged = FlaggedSentence(
                 section_name=sec_name,
                 sentence=sent_text,
+                tier="high_overlap",
                 ngram_overlap=round(best_ngram_ratio, 4),
                 matched_ngrams=best_matched_cnt,
                 semantic_score=round(best_sem, 4),
@@ -347,19 +365,37 @@ async def compute_similarity_report(
             bucket_flagged: List[FlaggedSentence] = bucket["flagged"]  # type: ignore[assignment]
             bucket_flagged.append(flagged)
             all_flagged.append(flagged)
+        elif topic_flag:
+            topic_item = FlaggedSentence(
+                section_name=sec_name,
+                sentence=sent_text,
+                tier="similar_topic",
+                ngram_overlap=round(best_ngram_ratio, 4),
+                matched_ngrams=best_matched_cnt,
+                semantic_score=round(best_sem, 4),
+                matched_ref_number=best_ref_num,
+                matched_ref_title=best_ref_title,
+                reason=f"topic similarity {best_sem:.2f} (informational only)",
+            )
+            bucket_topic: List[FlaggedSentence] = bucket["similar_topic"]  # type: ignore[assignment]
+            bucket_topic.append(topic_item)
+            all_similar_topic.append(topic_item)
 
     section_reports: List[SectionSimilarityReport] = []
     for name in sec_order:
         b = sec_buckets[name]
         f_list: List[FlaggedSentence] = b["flagged"]  # type: ignore[assignment]
+        t_list: List[FlaggedSentence] = b["similar_topic"]  # type: ignore[assignment]
         section_reports.append(
             SectionSimilarityReport(
                 section_name=name,
                 total_sentences=int(b["total"]),
                 flagged_count=len(f_list),
+                similar_topic_count=len(t_list),
                 max_ngram_overlap=float(b["max_ngram"]),
                 max_semantic_score=float(b["max_sem"]),
                 flagged_sentences=f_list,
+                similar_topic_sentences=t_list,
             )
         )
 
@@ -367,6 +403,8 @@ async def compute_similarity_report(
         method_used=method_used,
         disclaimer=SIMILARITY_DISCLAIMER,
         total_flagged=len(all_flagged),
+        total_similar_topic=len(all_similar_topic),
         sections=section_reports,
         flagged_sentences=all_flagged,
+        similar_topic_sentences=all_similar_topic,
     )

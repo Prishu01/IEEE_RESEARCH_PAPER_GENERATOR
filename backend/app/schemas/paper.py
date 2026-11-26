@@ -182,6 +182,7 @@ class FigureItem(BaseModel):
 class FlaggedSentence(BaseModel):
     section_name: str
     sentence: str
+    tier: str = "high_overlap"
     ngram_overlap: float = 0.0
     matched_ngrams: int = 0
     semantic_score: float = 0.0
@@ -194,17 +195,21 @@ class SectionSimilarityReport(BaseModel):
     section_name: str
     total_sentences: int = 0
     flagged_count: int = 0
+    similar_topic_count: int = 0
     max_ngram_overlap: float = 0.0
     max_semantic_score: float = 0.0
     flagged_sentences: List[FlaggedSentence] = Field(default_factory=list)
+    similar_topic_sentences: List[FlaggedSentence] = Field(default_factory=list)
 
 
 class SimilarityReport(BaseModel):
     method_used: str
     disclaimer: str
     total_flagged: int = 0
+    total_similar_topic: int = 0
     sections: List[SectionSimilarityReport] = Field(default_factory=list)
     flagged_sentences: List[FlaggedSentence] = Field(default_factory=list)
+    similar_topic_sentences: List[FlaggedSentence] = Field(default_factory=list)
 
 
 class ParaphraseSentenceRequest(BaseModel):

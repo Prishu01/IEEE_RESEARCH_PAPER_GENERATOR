@@ -314,3 +314,128 @@ def test_paraphrase_endpoint_replaces_only_target_keeps_user_edits_and_refreshes
         paper_store.clear_memory_store()
         if out_dir.exists():
             shutil.rmtree(out_dir, ignore_errors=True)
+
+
+def test_gemini_embeddings_daily_quota_fails_fast_without_backoff():
+    """Daily PerDay quota 429 fails fast on attempt 1 without sleeping, falling back to TF-IDF."""
+    refs = [
+        PaperReference(
+            ref_number=1,
+            title="Adaptive Low-Power Soil Moisture Telemetry Networks",
+            abstract="Capacitive soil moisture sensors reduce irrigation groundwater waste across smallholder fields.",
+            authors=["A. Rao"],
+            year=2023,
+            source_api="openalex",
+        ),
+    ]
+    sections = [
+        DraftSection(
+            section_name="I. Introduction",
+            content="Wireless nodes measure soil humidity and transmit gateway packets periodically.",
+            is_placeholder=False,
+        )
+    ]
+    daily_exc = RuntimeError(
+        "429 RESOURCE_EXHAUSTED: EmbedContentRequestsPerDayPerUserPerProjectPerModel-FreeTier"
+    )
+    failing_models = SimpleNamespace(embed_content=AsyncMock(side_effect=daily_exc))
+    failing_client = SimpleNamespace(aio=SimpleNamespace(models=failing_models))
+
+    with patch("app.services.similarity.settings.gemini_api_key", "AIzaTestKeyForSimilarity12345"), \
+         patch("app.services.similarity.asyncio.sleep", new_callable=AsyncMock) as m_sleep, \
+         patch("google.genai.Client", return_value=failing_client):
+        report = asyncio.run(
+            compute_similarity_report(
+                "",
+                sections,
+                refs,
+                allow_embeddings=True,
+            )
+        )
+
+    assert "TF-IDF" in report.method_used
+    assert failing_models.embed_content.call_count == 1
+    assert m_sleep.call_count == 0
+
+
+def test_calibrated_two_tier_similarity_classification_and_wording():
+    """Calibrated two-tier thresholds separate high overlap, informational similar topic, and unrelated originals."""
+    ref = PaperReference(
+        ref_number=1,
+        title="Adaptive Low-Power Soil Moisture Telemetry Networks",
+        abstract=(
+            "Capacitive soil moisture sensors distributed across smallholder agricultural fields "
+            "reduce irrigation groundwater waste by adapting valve actuation intervals according "
+            "to seasonal evapotranspiration patterns and wireless gateway acknowledgments."
+        ),
+        authors=["K. Devi"],
+        year=2024,
+        source_api="openalex",
+    )
+    copied = (
+        "Capacitive soil moisture sensors distributed across smallholder agricultural fields "
+        "reduce irrigation groundwater waste by adapting valve actuation intervals according "
+        "to seasonal evapotranspiration patterns and wireless gateway acknowledgments."
+    )
+    light_paraphrase = (
+        "Capacitive soil humidity probes spread across smallholder farm plots cut irrigation "
+        "groundwater waste by tuning valve actuation schedules to seasonal evapotranspiration "
+        "cycles and wireless gateway confirmations."
+    )
+    heavy_paraphrase = (
+        "By adjusting valve timing around seasonal crop water demand and radio feedback from "
+        "field sensors, automated farm irrigation networks conserve aquifer reserves."
+    )
+    unrelated_same_topic = [
+        "Solar panel trickle chargers maintain rechargeable battery voltage during overcast monsoon weeks across remote test sites.",
+        "Microcontroller watchdog timers reboot frozen field nodes automatically after serial communication timeouts occur.",
+        "Calibration curves map raw analog voltage readings from moisture probes onto normalized volumetric percentages.",
+        "Weatherproof enclosures rated for outdoor agricultural humidity prevent corrosion on exposed copper circuit traces.",
+        "Compact binary telemetry packets conserve local flash storage before scheduled daily gateway batch uploads.",
+        "Smallholder farmers configure irrigation alert thresholds through a lightweight mobile dashboard prior to spring planting.",
+        "Time-division scheduling assigns non-overlapping wireless slots so neighboring soil nodes avoid radio packet collisions.",
+        "Diagnostic LEDs mounted on the controller board verify power rail stability during benchtop hardware validation.",
+        "Historic groundwater pump duty logs exported in CSV format help agronomists audit seasonal fertilization schedules.",
+        "Capacitive probes on smallholder farms transmit periodic irrigation status packets to our local SQLite database.",
+    ]
+
+    content = "\n\n".join([copied, light_paraphrase, heavy_paraphrase] + unrelated_same_topic)
+    report = asyncio.run(
+        compute_similarity_report(
+            "",
+            [DraftSection(section_name="II. Related Work", content=content, is_placeholder=False)],
+            [ref],
+            allow_embeddings=False,
+        )
+    )
+
+    assert "topic similarity" in report.method_used.lower()
+    flagged_sentences = {item.sentence: item for item in report.flagged_sentences}
+    topic_sentences = {item.sentence: item for item in report.similar_topic_sentences}
+
+    assert report.total_flagged == 2
+    assert copied in flagged_sentences
+    assert light_paraphrase in flagged_sentences
+    assert all(item.tier == "high_overlap" for item in report.flagged_sentences)
+    assert all("topic similarity" in item.reason.lower() for item in report.flagged_sentences)
+
+    assert report.total_similar_topic == 1
+    assert heavy_paraphrase in topic_sentences
+    assert topic_sentences[heavy_paraphrase].tier == "similar_topic"
+    assert "informational only" in topic_sentences[heavy_paraphrase].reason.lower()
+    assert "plagiarism" not in topic_sentences[heavy_paraphrase].reason.lower()
+
+    for unrelated in unrelated_same_topic:
+        assert unrelated not in flagged_sentences
+        assert unrelated not in topic_sentences
+
+    jsx_path = Path(__file__).resolve().parents[1] / "frontend-react" / "src" / "components" / "SimilarityReport.jsx"
+    jsx_text = jsx_path.read_text(encoding="utf-8")
+    assert "High Overlap" in jsx_text
+    assert "Similar Topic" in jsx_text
+    assert "Max Topic Similarity" in jsx_text
+    # Ensure plagiarism is not used outside the mandatory honesty disclaimer
+    non_disclaimer = "\n".join(
+        line for line in jsx_text.splitlines() if "dedicated plagiarism checker" not in line
+    )
+    assert "plagiarism" not in non_disclaimer.lower()
