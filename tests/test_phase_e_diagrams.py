@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -215,6 +216,41 @@ def test_diagram_grounding_strips_hallucinated_tools_and_preserves_fact_sheet():
     # Hallucinated tools & numbers must not survive
     for forbidden in ("Redis", "ResNet-50", "98%", "64 GB", "7.0"):
         assert forbidden not in combined
+
+
+def test_diagram_caption_word_boundary_trimming_and_fig_prefix_stripping():
+    """Diagram captions strip leading 'Fig. 1.', survive cleanly >60 chars up to 140 chars, and trim at word boundary with ellipsis."""
+    inp = ResearchPaperInput(
+        title="Programmable Low-Power Agricultural Irrigation Telemetry Pipeline",
+        problem_statement="Reduce groundwater waste on smallholder farms.",
+        description="Wireless soil moisture aggregation workflow using Arduino and FastAPI telemetry sensors.",
+        technologies=["Arduino", "FastAPI"],
+        methodology="Field nodes transmit telemetry via Arduino gateways to FastAPI storage.",
+        diagram_type="architecture",
+    )
+
+    mid_caption = "Fig. 1. System architecture of the proposed agricultural irrigation pipeline with Arduino nodes and FastAPI backend"
+    spec_mid = ground_diagram_spec(
+        {"diagram_type": "architecture", "caption": mid_caption, "nodes": [{"id": "n1", "label": "Arduino"}], "edges": []},
+        inp,
+    )
+    assert not spec_mid["caption"].lower().startswith("fig.")
+    assert len(spec_mid["caption"]) > 60
+    assert spec_mid["caption"].endswith("backend")
+
+    very_long_caption = (
+        "Fig. 1: End-to-end architecture detailing continuous agricultural telemetry acquisition, threshold validation, "
+        "field gateway coordination, persistence workflows, and multi-stage alerting for smallholder farms"
+    )
+    spec_long = ground_diagram_spec(
+        {"diagram_type": "architecture", "caption": very_long_caption, "nodes": [{"id": "n1", "label": "Arduino"}], "edges": []},
+        inp,
+    )
+    assert len(spec_long["caption"]) <= 140
+    assert spec_long["caption"].endswith("...")
+    # Ensure last trimmed word before ellipsis is a complete word from the original caption, not cut mid-word
+    stem_before_dots = spec_long["caption"][:-3].split()[-1]
+    assert re.search(rf"\b{re.escape(stem_before_dots)}\b", very_long_caption)
 
 
 def test_diagram_update_and_custom_upload_endpoints():

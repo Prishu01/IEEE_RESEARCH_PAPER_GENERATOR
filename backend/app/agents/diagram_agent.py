@@ -263,8 +263,21 @@ def ground_diagram_spec(spec: Dict[str, Any], inp: Any) -> Dict[str, Any]:
 
     _prefix = "Check "
 
-    def _clean_label(raw: str, fallback: str) -> str:
+    def _trim_at_word_boundary(text: str, max_len: int) -> str:
+        if len(text) <= max_len:
+            return text
+        cutoff = max(1, max_len - 3)
+        head = text[:cutoff].rstrip()
+        if " " in head:
+            candidate = head.rsplit(" ", 1)[0].rstrip(" ,.-:")
+            if len(candidate) >= max(8, cutoff // 2):
+                head = candidate
+        return head.rstrip(" ,.-:") + "..."
+
+    def _clean_label(raw: str, fallback: str, max_len: int = 60, strip_fig_prefix: bool = False) -> str:
         normed = normalize_unicode_text(raw).strip()
+        if strip_fig_prefix:
+            normed = re.sub(r"^(?:Fig\.|Figure)\s*\d+\s*[\.:]\s*", "", normed, flags=re.IGNORECASE).strip()
         specifics = extract_concrete_specifics(_prefix + normed)
         out = normed
         for item in reversed(specifics):
@@ -297,24 +310,29 @@ def ground_diagram_spec(spec: Dict[str, Any], inp: Any) -> Dict[str, Any]:
         out = re.sub(r"\s{2,}", " ", out).strip(" ,.-:")
         if not out:
             return fallback
-        return out[:60]
+        return _trim_at_word_boundary(out, max_len)
 
     grounded_nodes = [
-        {"id": n["id"], "label": _clean_label(n["label"], f"Component {idx}")}
+        {"id": n["id"], "label": _clean_label(n["label"], f"Component {idx}", max_len=60)}
         for idx, n in enumerate(spec.get("nodes", []), 1)
     ]
     grounded_edges = []
     for e in spec.get("edges", []):
         ne = {"from": e["from"], "to": e["to"]}
         if e.get("label"):
-            cleaned_e = _clean_label(e["label"], "")
+            cleaned_e = _clean_label(e["label"], "", max_len=40)
             if cleaned_e:
-                ne["label"] = cleaned_e[:40]
+                ne["label"] = cleaned_e
         grounded_edges.append(ne)
 
     return {
         **spec,
-        "caption": _clean_label(spec.get("caption", "System overview"), "Proposed system workflow"),
+        "caption": _clean_label(
+            spec.get("caption", "System overview"),
+            "Proposed system workflow",
+            max_len=140,
+            strip_fig_prefix=True,
+        ),
         "nodes": grounded_nodes,
         "edges": grounded_edges,
     }
