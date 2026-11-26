@@ -139,28 +139,41 @@ def _tfidf_cosine_matrix(
     return matrix
 
 
+_GEMINI_EMBED_MODEL = "gemini-embedding-001"
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code == 429:
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("429", "resource_exhausted", "rate limit", "too many requests", "quota"))
+
+
 async def _gemini_embedding_matrix(
     sent_texts: List[str],
     ref_texts: List[str],
 ) -> Tuple[List[List[float]], str]:
     """
-    Attempt Gemini embeddings via google-genai async client.
-    Returns (cosine_matrix, model_used). Raises on error/timeout so caller falls back cleanly.
+    Compute Gemini embeddings via google-genai async client using `gemini-embedding-001`
+    with exponential backoff on 429/rate-limit errors (up to 3 attempts).
+    Raises on persistent error/timeout so caller falls back to TF-IDF cosine.
     """
     from google import genai
 
     client = genai.Client(api_key=settings.gemini_api_key)
     all_texts = [t if t.strip() else "empty" for t in (sent_texts + ref_texts)]
 
+    max_attempts = 3
     last_exc: Optional[Exception] = None
-    for model_name in ("gemini-embedding-001", "text-embedding-004"):
+    for attempt in range(1, max_attempts + 1):
         try:
             vectors: List[List[float]] = []
             batch_size = 90
             for start in range(0, len(all_texts), batch_size):
                 chunk = all_texts[start : start + batch_size]
                 resp = await asyncio.wait_for(
-                    client.aio.models.embed_content(model=model_name, contents=chunk),
+                    client.aio.models.embed_content(model=_GEMINI_EMBED_MODEL, contents=chunk),
                     timeout=10.0,
                 )
                 embs = getattr(resp, "embeddings", None) or []
@@ -179,11 +192,22 @@ async def _gemini_embedding_matrix(
                 [_cosine_vec(sv, rv) for rv in ref_vecs]
                 for sv in sent_vecs
             ]
-            return matrix, model_name
+            return matrix, _GEMINI_EMBED_MODEL
         except Exception as exc:
             last_exc = exc
+            if _is_rate_limit_error(exc) and attempt < max_attempts:
+                delay = float(2 ** (attempt - 1))
+                logger.warning(
+                    "Gemini embeddings rate-limited on attempt %d/%d; backing off %.1fs…",
+                    attempt,
+                    max_attempts,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+                continue
+            break
 
-    raise last_exc or RuntimeError("All Gemini embedding models failed.")
+    raise last_exc or RuntimeError("Gemini embedding call failed.")
 
 
 async def compute_similarity_report(

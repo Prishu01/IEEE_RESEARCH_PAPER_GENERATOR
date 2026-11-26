@@ -134,6 +134,7 @@ def test_gemini_embeddings_used_when_available_and_falls_back_on_error():
     failing_models = SimpleNamespace(embed_content=AsyncMock(side_effect=RuntimeError("429 quota exceeded")))
     failing_client = SimpleNamespace(aio=SimpleNamespace(models=failing_models))
     with patch("app.services.similarity.settings.gemini_api_key", "AIzaTestKeyForSimilarity12345"), \
+         patch("app.services.similarity.asyncio.sleep", new_callable=AsyncMock) as m_sleep, \
          patch("google.genai.Client", return_value=failing_client):
         fb_report = asyncio.run(
             compute_similarity_report(
@@ -146,6 +147,60 @@ def test_gemini_embeddings_used_when_available_and_falls_back_on_error():
 
     assert "TF-IDF cosine" in fb_report.method_used
     assert fb_report.total_flagged == 0
+    assert failing_models.embed_content.call_count == 3
+    assert [c.args[0] for c in m_sleep.call_args_list] == [1.0, 2.0]
+
+
+def test_gemini_embeddings_backoff_retries_on_429_and_uses_only_gemini_embedding_001():
+    """Transient HTTP 429 retries with backoff on gemini-embedding-001 and never uses deprecated text-embedding-004."""
+    refs = [
+        PaperReference(
+            ref_number=1,
+            title="Automated Urban Traffic Counting",
+            abstract="Roadside millimeter-wave counters aggregate multi-lane vehicle velocities continuously.",
+            authors=["C. Park"],
+            year=2022,
+            source_api="crossref",
+        ),
+    ]
+    s1 = "Street-level radar units summarize highway automobile speeds across adjacent corridors."
+    sections = [DraftSection(section_name="II. Related Work", content=s1, is_placeholder=False)]
+
+    fake_vectors = [
+        SimpleNamespace(values=[0.0, 1.0]),  # abstract
+        SimpleNamespace(values=[1.0, 0.0]),  # s1
+        SimpleNamespace(values=[1.0, 0.0]),  # ref1
+    ]
+    seen_models: list[str] = []
+    attempts = 0
+
+    async def fake_embed_content(model=None, contents=None, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        seen_models.append(model)
+        if attempts < 3:
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+        return SimpleNamespace(embeddings=fake_vectors)
+
+    fake_client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(embed_content=fake_embed_content)))
+    with patch("app.services.similarity.settings.gemini_api_key", "AIzaTestKeyForSimilarity12345"), \
+         patch("app.services.similarity.asyncio.sleep", new_callable=AsyncMock) as m_sleep, \
+         patch("google.genai.Client", return_value=fake_client):
+        rep = asyncio.run(
+            compute_similarity_report(
+                "Completely distinct overview text.",
+                sections,
+                refs,
+                allow_embeddings=True,
+            )
+        )
+
+    assert attempts == 3
+    assert seen_models == ["gemini-embedding-001"] * 3
+    assert "text-embedding-004" not in seen_models
+    assert [c.args[0] for c in m_sleep.call_args_list] == [1.0, 2.0]
+    assert "gemini-embedding-001" in rep.method_used
+    assert rep.total_flagged == 1
 
 
 def test_paraphrase_endpoint_replaces_only_target_keeps_user_edits_and_refreshes_exports():
