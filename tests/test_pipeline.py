@@ -789,7 +789,7 @@ def test_reviewer_allows_legitimate_numbers():
         ],
         query_used=["leaf"],
     )
-    abstract_text = " ".join(["word"] * 120) + " Achieves 98.2% accuracy based on [1], [2], [3]."
+    abstract_text = " ".join(["word"] * 150) + " Achieves 98.2% accuracy based on [1], [2], [3]."
     draft = WriterOutput(
         abstract=abstract_text,
         index_terms=["Vision"],
@@ -1624,7 +1624,7 @@ def test_reviewer_v2_allows_user_technologies_and_common_terms():
         query_used=["rag"],
     )
     clean_draft = WriterOutput(
-        abstract=" ".join(["word"] * 120) + " Uses FAISS and Sentence Transformers [1]. Evaluation is [TO BE FILLED: latency].",
+        abstract=" ".join(["word"] * 150) + " Uses FAISS and Sentence Transformers [1]. Evaluation is [TO BE FILLED: latency].",
         index_terms=["RAG", "FAISS"],
         sections=[
             DraftSection(section_name="I. Introduction", content="The chatbot uses LangChain, FastAPI, and React [1].", is_placeholder=False),
@@ -1666,7 +1666,7 @@ def test_citation_exception_allows_cited_ref_term_and_flags_uncited():
     lit = LiteratureOutput(papers=refs, query_used=["edge crop disease"])
 
     draft = WriterOutput(
-        abstract="We design a leaf classification workflow using Python. Metrics remain [TO BE FILLED: accuracy].",
+        abstract=" ".join(["study"] * 145) + " We design a leaf classification workflow using Python. Metrics remain [TO BE FILLED: accuracy].",
         index_terms=["edge", "plant"],
         sections=[
             DraftSection(section_name="I. Introduction", content="Leaf screening requires lightweight workflows [1].", is_placeholder=False),

@@ -29,10 +29,13 @@ from app.agents.grounding import (
     is_hyphenated_model_id as _is_hyphenated_model_id,
     is_specific_allowed,
     is_token_grounded,
+    mask_placeholders,
     merge_adjacent_placeholders,
     norm_for_grounding as _norm_for_grounding,
     normalize_unicode_text,
     reference_author_surnames,
+    restore_placeholders,
+    sanitize_malformed_placeholders,
     sentence_has_uncited_rw_claim as _sentence_has_uncited_rw_claim,
     split_sentences as _split_sentences,
 )
@@ -970,8 +973,14 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             out_sent = re.sub(r"['\"](\[TO BE FILLED: [^\]]+\])['\"]", r"\1", out_sent)
             return out_sent
 
-        def _ground_sentence(orig_sent: str, section_role: str, eval_note_state: List[bool]) -> Optional[str]:
-            cited_norm, cited_compact = build_sentence_citation_allowlist(orig_sent, literature)
+        def _ground_sentence(
+            orig_sent: str,
+            section_role: str,
+            eval_note_state: List[bool],
+            ph_map: Optional[Dict[str, str]] = None,
+        ) -> Optional[str]:
+            orig_visible = restore_placeholders(orig_sent, ph_map or {})
+            cited_norm, cited_compact = build_sentence_citation_allowlist(orig_visible, literature)
 
             def _is_grounded(tok: str) -> bool:
                 return is_token_grounded(tok, allowed_norm, allowed_compact) or (
@@ -1013,10 +1022,10 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                             replacement_note = "Quantitative evaluation of the proposed architecture remains [TO BE FILLED: experimental evaluation]."
                         elif section_role == "results":
                             replacement_note = "Experimental evaluation is pending ([TO BE FILLED: quantitative evaluation])."
-                    if replacement_note and replacement_note != orig_sent:
-                        self.last_grounding_changes.append((orig_sent, replacement_note))
+                    if replacement_note and replacement_note != orig_visible:
+                        self.last_grounding_changes.append((orig_visible, replacement_note))
                     elif replacement_note is None:
-                        self.last_grounding_changes.append((orig_sent, "[REMOVED: ungrounded outcome claim]"))
+                        self.last_grounding_changes.append((orig_visible, "[REMOVED: ungrounded outcome claim]"))
                     return replacement_note
 
                 s = re.sub(
@@ -1048,29 +1057,33 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 if prefix_m and len(prefix_m.group(1).split()) >= 5:
                     s = prefix_m.group(1).rstrip() + "."
                 else:
-                    self.last_grounding_changes.append((orig_sent, "[REMOVED: uncited Related Work claim]"))
+                    self.last_grounding_changes.append((orig_visible, "[REMOVED: uncited Related Work claim]"))
                     return None
 
-            # Merge runs of adjacent placeholders cleanly
+            # Restore masked placeholders, sanitize nesting, and merge adjacent placeholders cleanly
+            s = restore_placeholders(s, ph_map or {})
+            s = sanitize_malformed_placeholders(s)
             s = merge_adjacent_placeholders(s)
             cleaned = _clean_sentence_readability(s)
             if not cleaned:
-                self.last_grounding_changes.append((orig_sent, "[REMOVED]"))
+                self.last_grounding_changes.append((orig_visible, "[REMOVED]"))
                 return None
-            if cleaned != orig_sent:
-                self.last_grounding_changes.append((orig_sent, cleaned))
+            if cleaned != orig_visible:
+                self.last_grounding_changes.append((orig_visible, cleaned))
             return cleaned
 
         def _ground_text(text: str, section_role: str = "body") -> str:
+            precleaned = sanitize_malformed_placeholders(text)
+            masked_text, ph_map = mask_placeholders(precleaned)
             eval_note_state = [False]
             kept: List[str] = []
-            for orig_sent in _split_sentences(text):
+            for orig_sent in _split_sentences(masked_text):
                 if not orig_sent.strip():
                     continue
-                rewritten = _ground_sentence(orig_sent.strip(), section_role, eval_note_state)
+                rewritten = _ground_sentence(orig_sent.strip(), section_role, eval_note_state, ph_map=ph_map)
                 if rewritten:
                     kept.append(rewritten)
-            return _clean_sentence_readability(" ".join(kept))
+            return sanitize_malformed_placeholders(_clean_sentence_readability(" ".join(kept)))
 
         clean_abstract = _ground_text(writer_output.abstract, section_role="abstract")
         if not has_results and "[TO BE FILLED:" not in clean_abstract:

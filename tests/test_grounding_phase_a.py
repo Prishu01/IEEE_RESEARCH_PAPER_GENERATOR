@@ -44,7 +44,7 @@ def _base_input(**overrides) -> ResearchPaperInput:
 
 def _wrap_draft(rw_text: str, meth_text: str = "Uses Python as shown in Fig. 1.", impl_text: str = "Implemented in Python.") -> WriterOutput:
     return WriterOutput(
-        abstract=" ".join(["summary"] * 120) + ". Uses Python. Evaluation remains [TO BE FILLED: metric value].",
+        abstract=" ".join(["summary"] * 150) + ". Uses Python. Evaluation remains [TO BE FILLED: metric value].",
         index_terms=["monitoring", "IEEE"],
         sections=[
             DraftSection(section_name="I. Introduction", content="Remote deployments need automated screening [1].", is_placeholder=False),

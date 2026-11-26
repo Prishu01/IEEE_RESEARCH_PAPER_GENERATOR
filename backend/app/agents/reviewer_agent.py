@@ -175,6 +175,30 @@ class ReviewerAgent(BaseAgent):
         if writer.abstract.strip():
             present.add("abstract")
 
+        for sec in writer.sections:
+            sec_low = sec.section_name.lower()
+            content_low = sec.content.lower()
+            if (
+                "generation error" in sec_low
+                or "writer agent output was truncated" in content_low
+            ):
+                warnings.append(
+                    ReviewWarning(
+                        severity="error",
+                        message=f"Fallback error section detected: '{sec.section_name}'. Generation must be retried.",
+                        section=sec.section_name,
+                    )
+                )
+
+        if "[abstract generation failed" in (writer.abstract or "").lower():
+            warnings.append(
+                ReviewWarning(
+                    severity="error",
+                    message="Fallback error marker detected in Abstract. Generation must be retried.",
+                    section="Abstract",
+                )
+            )
+
         for req in _REQUIRED_SECTIONS:
             if not any(req in p for p in present):
                 warnings.append(
@@ -185,20 +209,49 @@ class ReviewerAgent(BaseAgent):
                 )
         return warnings
 
-    # ── Placeholder warnings ──────────────────────────────────────────────────
+    # ── Placeholder warnings & malformed/nested errors ────────────────────────
 
     def _check_placeholders(self, writer: WriterOutput) -> List[ReviewWarning]:
         warnings = []
-        for sec in writer.sections:
-            if sec.is_placeholder or "[Insert" in sec.content or "[TO BE FILLED:" in sec.content:
+        nested_re = re.compile(
+            r"\[TO BE FILLED:[^\]]*(?:\[TO BE FILLED:|TO BE FILLED:)",
+            re.IGNORECASE,
+        )
+        malformed_empty_re = re.compile(
+            r"\[TO BE FILLED\s*:\s*[\.\,\;\:\!\?\-\s]*\]",
+            re.IGNORECASE,
+        )
+
+        blocks = [("Abstract", writer.abstract or "", False)] + [
+            (sec.section_name, sec.content or "", sec.is_placeholder)
+            for sec in writer.sections
+        ]
+        for sec_name, text, is_ph in blocks:
+            if nested_re.search(text):
+                warnings.append(
+                    ReviewWarning(
+                        severity="error",
+                        message=f"Nested placeholder detected in '{sec_name}'. Clean up '[TO BE FILLED: ...]' markers.",
+                        section=sec_name,
+                    )
+                )
+            if malformed_empty_re.search(text):
+                warnings.append(
+                    ReviewWarning(
+                        severity="error",
+                        message=f"Malformed or empty placeholder ('[TO BE FILLED:.]') detected in '{sec_name}'.",
+                        section=sec_name,
+                    )
+                )
+            if sec_name != "Abstract" and (is_ph or "[Insert" in text or "[TO BE FILLED:" in text):
                 warnings.append(
                     ReviewWarning(
                         severity="warning",
                         message=(
-                            f"Section '{sec.section_name}' contains a placeholder. "
+                            f"Section '{sec_name}' contains a placeholder. "
                             "Please fill in the actual content before submission."
                         ),
-                        section=sec.section_name,
+                        section=sec_name,
                     )
                 )
         return warnings
@@ -207,15 +260,15 @@ class ReviewerAgent(BaseAgent):
 
     def _check_abstract_length(self, abstract: str) -> List[ReviewWarning]:
         word_count = len(abstract.split())
-        if word_count < 100:
+        if word_count < 150:
             return [
                 ReviewWarning(
-                    severity="warning",
-                    message=f"Abstract is short ({word_count} words). IEEE recommends 150–250 words.",
+                    severity="error",
+                    message=f"Abstract is too short ({word_count} words). IEEE requires at least 150 words (150–250 recommended).",
                     section="Abstract",
                 )
             ]
-        if word_count > 300:
+        if word_count > 250:
             return [
                 ReviewWarning(
                     severity="warning",
@@ -400,7 +453,10 @@ class ReviewerAgent(BaseAgent):
         for sec_name, text in sections_to_scan:
             sec_lower = sec_name.lower()
             is_edited = sec_lower.strip() in edited_set or self._normalize(sec_name) in edited_set
-            for sent in _split_sentences(text):
+            # Strip complete '[TO BE FILLED: ...]' markers prior to sentence splitting so trailing periods
+            # inside brackets never fracture placeholders into raw words during inspection.
+            text_for_split = re.sub(r"\[TO BE FILLED:[^\]]*\]", " placeholder ", text or "", flags=re.IGNORECASE)
+            for sent in _split_sentences(text_for_split):
                 if not sent:
                     continue
 

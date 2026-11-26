@@ -52,7 +52,7 @@ def _seed_paper_record(paper_id: str) -> ResearchPaperInput:
         DraftSection(section_name="V. Results and Discussion", content="Metrics remain [TO BE FILLED: accuracy value].", is_placeholder=True),
         DraftSection(section_name="VI. Conclusion", content="Concludes architecture pending evaluation.", is_placeholder=False),
     ]
-    abstract = " ".join(["summary"] * 110) + ". Uses Python and SciPy [1]. Metrics remain [TO BE FILLED: accuracy value]."
+    abstract = " ".join(["summary"] * 150) + ". Uses Python and SciPy [1]. Metrics remain [TO BE FILLED: accuracy value]."
     resp = GeneratedPaperResponse(
         paper_id=paper_id,
         title=inp.title,

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app.agents import llm_client
+from app.agents.reviewer_agent import ReviewerAgent
 from app.agents.writer_agent import WriterAgent
 from app.orchestrator.pipeline import STAGE_DONE, STAGE_ERROR, run_pipeline
 from app.schemas.paper import (
@@ -163,3 +164,119 @@ def test_commit1_groq_json_mode_fallback_and_react_retry_button():
     assert "lastPayloadRef" in app_jsx
     assert "pipelineError" in app_jsx
     assert "Retry" in app_jsx
+
+
+def test_commit2_reviewer_fails_on_live_regression_fixtures_and_warns_long_abstract():
+    """Reviewer reports ERROR (passed=False) on 03_iot Generation Error + short abstract, 05_power_systems nested placeholder, 07_finance '[TO BE FILLED:.]', and WARNING for Abstract > 250 words."""
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="Telemetry Reference", authors=["A. Roy"], year=2023, source_api="openalex")],
+        query_used=[],
+    )
+    good_sections = [
+        DraftSection(section_name="I. Introduction", content="Motivation using C++ and Arduino [1].", is_placeholder=False),
+        DraftSection(section_name="II. Related Work", content="Prior studies examined telemetry [1].", is_placeholder=False),
+        DraftSection(section_name="III. Methodology", content="Workflow is shown in Fig. 1.", is_placeholder=False),
+        DraftSection(section_name="IV. Results and Discussion", content="Metrics remain [TO BE FILLED: evaluation metrics].", is_placeholder=True),
+        DraftSection(section_name="V. Conclusion", content="Summarizes C++ and Arduino system.", is_placeholder=False),
+    ]
+    good_abs = " ".join(["summary"] * 165) + " [1]."
+
+    # 1. Live 03_iot failing fixture: 14-word abstract + Generation Error section -> ERROR (passed=False)
+    iot_failing_draft = WriterOutput(
+        abstract="Fallback short abstract covering C++ and Arduino sensor nodes in only fourteen words.",
+        index_terms=["IoT"],
+        sections=[
+            DraftSection(section_name="Generation Error", content="The Writer Agent output was truncated. Please try generating again.", is_placeholder=True),
+            *good_sections,
+        ],
+    )
+    rev_iot = asyncio.run(ReviewerAgent().run(iot_failing_draft, lit, figure={"id": "fig1", "caption": "Arch"}))
+    assert rev_iot.passed is False
+    iot_errors = [w.message for w in rev_iot.warnings if w.severity == "error"]
+    assert any("Generation Error" in m for m in iot_errors)
+    assert any("too short" in m.lower() and "150" in m for m in iot_errors)
+
+    # 2. Live 05_power_systems failing fixture: nested placeholder -> ERROR (passed=False)
+    power_nested = (
+        "[TO BE FILLED: Detailed discussion of the transient fault screening performance, "
+        "evaluation metrics, and spectral energy feature classification results obtained across "
+        "TO BE FILLED: test scenarios using MATLAB and Python.]"
+    )
+    power_failing_draft = WriterOutput(
+        abstract=good_abs,
+        index_terms=["Power"],
+        sections=[
+            *good_sections[:3],
+            DraftSection(section_name="V. Results and Discussion", content=power_nested, is_placeholder=True),
+            good_sections[4],
+        ],
+    )
+    rev_power = asyncio.run(ReviewerAgent().run(power_failing_draft, lit, figure={"id": "fig1", "caption": "Arch"}))
+    assert rev_power.passed is False
+    assert any("Nested placeholder" in w.message for w in rev_power.warnings if w.severity == "error")
+
+    # 3. Live 07_finance failing fixture: malformed '[TO BE FILLED:.]' -> ERROR (passed=False)
+    fin_failing_draft = WriterOutput(
+        abstract=good_abs,
+        index_terms=["Finance"],
+        sections=[
+            *good_sections[:3],
+            DraftSection(section_name="V. Results and Discussion", content="Metrics remain [TO BE FILLED:.]", is_placeholder=True),
+            good_sections[4],
+        ],
+    )
+    rev_fin = asyncio.run(ReviewerAgent().run(fin_failing_draft, lit, figure={"id": "fig1", "caption": "Arch"}))
+    assert rev_fin.passed is False
+    assert any("Malformed or empty placeholder" in w.message for w in rev_fin.warnings if w.severity == "error")
+
+    # 4. Abstract > 250 words emits WARNING while passed remains True (no errors)
+    over_250_abs = " ".join(["context"] * 265) + " [1]."
+    long_draft = WriterOutput(abstract=over_250_abs, index_terms=["IoT"], sections=good_sections)
+    rev_long = asyncio.run(ReviewerAgent().run(long_draft, lit, figure={"id": "fig1", "caption": "Arch"}))
+    assert rev_long.passed is True
+    assert any(w.severity == "warning" and "Abstract is long" in w.message for w in rev_long.warnings)
+
+
+def test_commit2_writer_grounding_prevents_and_cleans_nested_and_empty_placeholders():
+    """Writer grounding masks existing [TO BE FILLED: ...] spans so replacements never nest, and cleans live broken strings."""
+    inp = ResearchPaperInput(
+        title="Transient Fault Screening in Distribution Grids",
+        problem_statement="Detect transient faults cleanly.",
+        description="Spectral energy feature classification using MATLAB and Python.",
+        technologies=["MATLAB", "Python"],
+        methodology="Waveforms are processed as shown in Fig. 1.",
+        results=None,
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="Grid Fault Screening", authors=["B. Rao"], year=2023, source_api="openalex")],
+        query_used=[],
+    )
+    draft = WriterOutput(
+        abstract=" ".join(["grid"] * 165) + " [1] [TO BE FILLED:.]",
+        index_terms=["MATLAB", "Python"],
+        sections=[
+            DraftSection(section_name="I. Introduction", content="Power grid reliability matters [1].", is_placeholder=False),
+            DraftSection(section_name="II. Related Work", content="Prior screening methods used signal features [1].", is_placeholder=False),
+            DraftSection(section_name="III. Methodology", content="MATLAB and Python execute Fig. 1.", is_placeholder=False),
+            DraftSection(
+                section_name="V. Results and Discussion",
+                content=(
+                    "[TO BE FILLED: Detailed discussion of performance across 5 test scenarios using Docker and PyTorch.] "
+                    "Extra metrics remain [TO BE FILLED: Detailed across TO BE FILLED: test scenarios] and [TO BE FILLED:.]"
+                ),
+                is_placeholder=True,
+            ),
+            DraftSection(section_name="VI. Conclusion", content="Concludes MATLAB and Python workflow.", is_placeholder=False),
+        ],
+    )
+    grounded = WriterAgent()._enforce_grounding(draft, inp, literature=lit)
+    res_content = grounded.sections[3].content
+    assert "[TO BE FILLED:.]" not in grounded.abstract
+    assert "[TO BE FILLED:.]" not in res_content
+    assert "TO BE FILLED: test scenarios" not in res_content
+    # Outer placeholder from '5 test scenarios using Docker' must NOT contain an inner [TO BE FILLED: ...]
+    for span in res_content.split("[TO BE FILLED:")[1:]:
+        assert "TO BE FILLED:" not in span
+    rev = asyncio.run(ReviewerAgent().run(grounded, lit, figure={"id": "fig1", "caption": inp.title}, input_data=inp))
+    assert rev.passed is True, [w for w in rev.warnings if w.severity == "error"]
+

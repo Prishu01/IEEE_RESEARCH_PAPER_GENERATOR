@@ -114,7 +114,9 @@ def test_domain_mocked_grounding_zero_leakage(sample_path: Path):
     """Injected domain specifics are stripped to 0 leakage, Reviewer passes, and text stays readable."""
     sample = _load_sample(sample_path)
     inp, lit, plan = _build_models(sample)
-    llm_json = json.dumps(sample["injected_draft"])
+    injected_payload = dict(sample["injected_draft"])
+    injected_payload["abstract"] = (" ".join(["context"] * 135) + ". " + injected_payload.get("abstract", "")).strip()
+    llm_json = json.dumps(injected_payload)
 
     with patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock, return_value=llm_json):
         out = asyncio.run(WriterAgent().run(inp, plan, lit))
@@ -194,7 +196,9 @@ def test_domain_user_must_preserve_untouched(sample_path: Path):
     """All user-specified technologies, dataset names, and stated metrics survive Writer grounding untouched."""
     sample = _load_sample(sample_path)
     inp, lit, plan = _build_models(sample)
-    llm_json = json.dumps(sample["injected_draft"])
+    injected_payload = dict(sample["injected_draft"])
+    injected_payload["abstract"] = (" ".join(["context"] * 135) + ". " + injected_payload.get("abstract", "")).strip()
+    llm_json = json.dumps(injected_payload)
 
     with patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock, return_value=llm_json):
         out = asyncio.run(WriterAgent().run(inp, plan, lit))

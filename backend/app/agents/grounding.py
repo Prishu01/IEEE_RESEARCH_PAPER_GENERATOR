@@ -1172,6 +1172,74 @@ _REDUNDANT_FOLLOWING_NOUNS: Set[str] = {
 }
 
 
+def _ph_mask_token(index: int) -> str:
+    """Return a pure-lowercase alphabetical sentinel token invisible to regex/casing/numeric grounding rules."""
+    hi = chr(ord("a") + (index // 26) % 26)
+    lo = chr(ord("a") + (index % 26))
+    return f"qzphmask{hi}{lo}"
+
+
+_NESTED_PH_RE = re.compile(
+    r"\[TO BE FILLED:[^\]]*\[TO BE FILLED:[^\]]*\](?:\s*[^\]]*\])?",
+    re.IGNORECASE,
+)
+
+
+def sanitize_malformed_placeholders(text: str) -> str:
+    """Collapse nested '[TO BE FILLED: ... TO BE FILLED: ...]' and repair empty '[TO BE FILLED:.]'."""
+    if not text:
+        return text
+
+    out = text
+    # First collapse explicit double-bracketed nested placeholders
+    for _ in range(3):
+        prev = out
+        def _collapse_double(m: re.Match) -> str:
+            inner = re.sub(r"\[?TO BE FILLED:\s*", "", m.group(0), flags=re.IGNORECASE)
+            inner = inner.replace("[", "").replace("]", "").strip(" .,:;")
+            return f"[TO BE FILLED: {inner or 'evaluation value'}]"
+        out = _NESTED_PH_RE.sub(_collapse_double, out)
+        if out == prev:
+            break
+
+    # Clean nested 'TO BE FILLED:' markers appearing inside a single '[TO BE FILLED: ...]' span
+    def _clean_span(m: re.Match) -> str:
+        body = m.group(1)
+        body = re.sub(r"\[?\bTO BE FILLED:\s*", "", body, flags=re.IGNORECASE)
+        body = body.replace("[", "").strip(" \t\r\n.,;:")
+        if not body or re.fullmatch(r"[\.\,\;\:\!\?\-\s]+", body):
+            return "[TO BE FILLED: evaluation value]"
+        return f"[TO BE FILLED: {body}]"
+
+    out = re.sub(r"\[TO BE FILLED\s*:\s*([^\]]*)\]", _clean_span, out, flags=re.IGNORECASE)
+    return out
+
+
+def mask_placeholders(text: str) -> Tuple[str, Dict[str, str]]:
+    """Replace well-formed '[TO BE FILLED: ...]' spans with neutral alphabetical tokens."""
+    mapping: Dict[str, str] = {}
+    if not text or "[TO BE FILLED:" not in text.upper():
+        return text, mapping
+
+    def _repl(m: re.Match) -> str:
+        tok = _ph_mask_token(len(mapping))
+        mapping[tok] = m.group(0)
+        return tok
+
+    masked = re.sub(r"\[TO BE FILLED:[^\]]+\]", _repl, text, flags=re.IGNORECASE)
+    return masked, mapping
+
+
+def restore_placeholders(text: str, mapping: Dict[str, str]) -> str:
+    if not text or not mapping:
+        return text
+    out = text
+    for tok, orig in mapping.items():
+        if tok in out:
+            out = out.replace(tok, orig)
+    return out
+
+
 def merge_adjacent_placeholders(text: str) -> str:
     """
     Merge runs of adjacent placeholders into one readable placeholder:
@@ -1180,8 +1248,10 @@ def merge_adjacent_placeholders(text: str) -> str:
         (e.g., '[TO BE FILLED: accuracy value] accuracy' -> '[TO BE FILLED: accuracy value]').
       - Fix 'an [TO BE FILLED ...' -> 'a [TO BE FILLED ...'.
     """
+    cleaned_in = sanitize_malformed_placeholders(text)
+
     def _merge(m: re.Match) -> str:
-        prefix = text[max(0, m.start() - 12):m.start()]
+        prefix = cleaned_in[max(0, m.start() - 12):m.start()]
         singular_ctx = bool(re.search(r"\b(?:a|an|this|one|each|every)\s+$", prefix, re.IGNORECASE))
         labels = [lab.strip() for lab in re.findall(r"\[TO BE FILLED: ([^\]]+)\]", m.group(0))]
         uniq: List[str] = []
@@ -1197,7 +1267,7 @@ def merge_adjacent_placeholders(text: str) -> str:
             return f"[TO BE FILLED: {uniq[0]} and {uniq[1]}]"
         return "[TO BE FILLED: " + ", ".join(uniq[:-1]) + ", and " + uniq[-1] + "]"
 
-    out = _PLACEHOLDER_RUN_RE.sub(_merge, text)
+    out = _PLACEHOLDER_RUN_RE.sub(_merge, cleaned_in)
 
     def _dedup_noun(m: re.Match) -> str:
         ph, label, next_word = m.group(1), m.group(2).lower(), m.group(3)
@@ -1208,7 +1278,7 @@ def merge_adjacent_placeholders(text: str) -> str:
 
     out = re.sub(r"(\[TO BE FILLED: ([^\]]+)\])\s+([A-Za-z][A-Za-z-]*)", _dedup_noun, out)
     out = re.sub(r"\b([Aa])n(\s+\[TO BE FILLED)", r"\1\2", out)
-    return out
+    return sanitize_malformed_placeholders(out)
 
 
 # ── Fact-sheet coverage ───────────────────────────────────────────────────────
