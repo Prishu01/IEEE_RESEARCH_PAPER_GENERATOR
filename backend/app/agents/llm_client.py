@@ -35,6 +35,7 @@ async def chat_complete(
     model: Optional[str] = None,
     temperature: float = 0.3,
     max_tokens: int = 4096,
+    json_mode: bool = False,
 ) -> str:
     """
     Single-turn chat completion.
@@ -65,7 +66,9 @@ async def chat_complete(
         logger.debug("Using backend: %s", backend_name)
         used_model = model if idx == 0 else None
         try:
-            return await _with_retry(fn, system_prompt, user_prompt, used_model, temperature, max_tokens)
+            return await _with_retry(
+                fn, system_prompt, user_prompt, used_model, temperature, max_tokens, json_mode
+            )
         except Exception as exc:
             is_retryable_fallback = (
                 isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError, TimeoutError))
@@ -137,12 +140,21 @@ def _is_max_tokens_error(exc: Exception) -> bool:
     return any(k in msg for k in ("max_tokens", "max_completion_tokens", "max_output_tokens"))
 
 
+def _is_json_mode_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    resp = getattr(exc, "response", None)
+    body = (getattr(resp, "text", "") or "").lower() if resp is not None else ""
+    combined = f"{msg} {body}"
+    return any(k in combined for k in ("response_format", "json_object", "response_mime_type", "json_validate_failed"))
+
+
 async def _gemini_complete(
     system_prompt: str,
     user_prompt: str,
     model: Optional[str],
     temperature: float,
     max_tokens: int,
+    json_mode: bool = False,
 ) -> str:
     from google import genai
     from google.genai import types
@@ -156,12 +168,15 @@ async def _gemini_complete(
 
     logger.debug("Gemini call: model=%s, max_tokens=%d, prompt_len=%d", used_model, effective_tokens, len(user_prompt))
 
-    async def _call(tokens: int):
-        config = types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=temperature,
-            max_output_tokens=tokens,
-        )
+    async def _call(tokens: int, use_json: bool):
+        cfg_kwargs = {
+            "system_instruction": system_prompt,
+            "temperature": temperature,
+            "max_output_tokens": tokens,
+        }
+        if use_json:
+            cfg_kwargs["response_mime_type"] = "application/json"
+        config = types.GenerateContentConfig(**cfg_kwargs)
         return await client.aio.models.generate_content(
             model=used_model,
             contents=user_prompt,
@@ -169,11 +184,14 @@ async def _gemini_complete(
         )
 
     try:
-        response = await _call(effective_tokens)
+        response = await _call(effective_tokens, json_mode)
     except Exception as exc:
-        if effective_tokens > 4096 and _is_max_tokens_error(exc):
+        if json_mode and _is_json_mode_error(exc):
+            logger.warning("Gemini rejected json_mode (%s); retrying without JSON mode.", exc)
+            response = await _call(effective_tokens, False)
+        elif effective_tokens > 4096 and _is_max_tokens_error(exc):
             logger.warning("Gemini rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc)
-            response = await _call(4096)
+            response = await _call(4096, json_mode)
         else:
             raise
 
@@ -199,6 +217,7 @@ async def _groq_complete(
     model: Optional[str],
     temperature: float,
     max_tokens: int,
+    json_mode: bool = False,
 ) -> str:
     """Groq OpenAI-compatible API via httpx."""
     import httpx
@@ -211,7 +230,7 @@ async def _groq_complete(
     effective_tokens = _cap_max_tokens(used_model, max_tokens)
     logger.debug("Groq call: model=%s, max_tokens=%d, prompt_len=%d", used_model, effective_tokens, len(user_prompt))
 
-    async def _post(tokens: int) -> dict:
+    async def _post(tokens: int, use_json: bool) -> dict:
         payload = {
             "model": used_model,
             "messages": [
@@ -221,6 +240,8 @@ async def _groq_complete(
             "temperature": temperature,
             "max_tokens": tokens,
         }
+        if use_json:
+            payload["response_format"] = {"type": "json_object"}
         async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -234,11 +255,14 @@ async def _groq_complete(
             return resp.json()
 
     try:
-        data = await _post(effective_tokens)
+        data = await _post(effective_tokens, json_mode)
     except httpx.HTTPStatusError as exc:
-        if effective_tokens > 4096 and (_is_max_tokens_error(exc) or exc.response.status_code == 413):
+        if json_mode and _is_json_mode_error(exc):
+            logger.warning("Groq rejected json_mode (%s); retrying without response_format.", exc)
+            data = await _post(effective_tokens, False)
+        elif effective_tokens > 4096 and (_is_max_tokens_error(exc) or exc.response.status_code == 413):
             logger.warning("Groq rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc)
-            data = await _post(4096)
+            data = await _post(4096, json_mode)
         else:
             raise
 
@@ -255,6 +279,7 @@ async def _openai_complete(
     model: Optional[str],
     temperature: float,
     max_tokens: int,
+    json_mode: bool = False,
 ) -> str:
     """OpenAI chat completions via httpx."""
     import httpx
@@ -263,7 +288,7 @@ async def _openai_complete(
     effective_tokens = _cap_max_tokens(used_model, max_tokens)
     logger.debug("OpenAI call: model=%s, max_tokens=%d, prompt_len=%d", used_model, effective_tokens, len(user_prompt))
 
-    async def _post(tokens: int) -> dict:
+    async def _post(tokens: int, use_json: bool) -> dict:
         payload = {
             "model": used_model,
             "messages": [
@@ -273,6 +298,8 @@ async def _openai_complete(
             "temperature": temperature,
             "max_tokens": tokens,
         }
+        if use_json:
+            payload["response_format"] = {"type": "json_object"}
         async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(
                 "https://api.openai.com/v1/chat/completions",
@@ -286,11 +313,14 @@ async def _openai_complete(
             return resp.json()
 
     try:
-        data = await _post(effective_tokens)
+        data = await _post(effective_tokens, json_mode)
     except httpx.HTTPStatusError as exc:
-        if effective_tokens > 4096 and _is_max_tokens_error(exc):
+        if json_mode and _is_json_mode_error(exc):
+            logger.warning("OpenAI rejected json_mode (%s); retrying without response_format.", exc)
+            data = await _post(effective_tokens, False)
+        elif effective_tokens > 4096 and _is_max_tokens_error(exc):
             logger.warning("OpenAI rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc)
-            data = await _post(4096)
+            data = await _post(4096, json_mode)
         else:
             raise
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.agents.base import BaseAgent
@@ -94,6 +95,8 @@ def _norm_section_key(name: str) -> str:
 
 class WriterAgent(BaseAgent):
     name = "WriterAgent"
+    MAX_SECTION_RETRIES = 2
+    MAX_WRITER_TOTAL_SECONDS = 180.0
 
     async def run(
         self,
@@ -101,6 +104,8 @@ class WriterAgent(BaseAgent):
         plan: PlannerOutput,
         literature: LiteratureOutput,
     ) -> WriterOutput:
+        writer_start = time.monotonic()
+        self.initial_json_parse_failed = False
         self.log(
             f"Drafting {len(plan.sections)} sections "
             f"with {len(literature.papers)} references…"
@@ -113,14 +118,23 @@ class WriterAgent(BaseAgent):
                 user_prompt=user_prompt,
                 temperature=0.4,
                 max_tokens=8192,  # extra headroom prevents mid-JSON truncation (falls back to 4096 if rejected)
+                json_mode=True,
             )
 
         data = self._parse_json(raw)
-        sections = [DraftSection(**s) for s in data.get("sections", []) if s.get("section_name")]
+        self.initial_json_parse_failed = bool(data.pop("_parse_failed", False))
+        sections = [
+            DraftSection(**s)
+            for s in data.get("sections", [])
+            if s.get("section_name")
+            and _norm_section_key(s.get("section_name", "")) != "generation error"
+        ]
+        abstract_text = (data.get("abstract") or "").strip()
 
-        # ── Recover any planned/required sections dropped by truncation ───────
+        # ── Step A: Batch follow-up JSON pass only when partial JSON succeeded ─
         missing_planned = self._find_missing_planned_sections(sections, plan)
-        if missing_planned:
+        if missing_planned and sections:
+            self._check_writer_budget(writer_start)
             self.log(
                 f"Detected {len(missing_planned)} missing section(s) after initial draft "
                 f"({', '.join(s.section_name for s in missing_planned)}); running follow-up pass…"
@@ -134,17 +148,99 @@ class WriterAgent(BaseAgent):
                     user_prompt=followup_prompt,
                     temperature=0.3,
                     max_tokens=4096,
+                    json_mode=True,
                 )
             recovered = self._parse_followup_sections(followup_raw)
             merged_count = self._merge_recovered_sections(sections, recovered)
             self.log(f"Recovered {merged_count} missing section(s) via follow-up pass.")
 
-        # ── Fail loudly if mandatory IEEE sections are still missing/empty ────
+        # ── Step B: Plain-text per-section retries for anything still missing ──
+        still_missing_planned = self._find_missing_planned_sections(sections, plan)
+        if still_missing_planned:
+            self.log(
+                f"Retrying {len(still_missing_planned)} section(s) individually in plain text…"
+            )
+        for plan_sec in still_missing_planned:
+            sec_key = _norm_section_key(plan_sec.section_name)
+            sections = [
+                s for s in sections
+                if _norm_section_key(s.section_name) != sec_key or (s.content and s.content.strip())
+            ]
+            recovered_text = ""
+            for attempt in range(1, self.MAX_SECTION_RETRIES + 1):
+                self._check_writer_budget(writer_start)
+                candidate = await self._draft_single_section_plain_text(
+                    plan_sec.section_name,
+                    input_data,
+                    literature,
+                    sections,
+                    is_abstract=False,
+                    placeholder=bool(getattr(plan_sec, "placeholder", False)),
+                )
+                if candidate:
+                    recovered_text = candidate
+                    break
+                self.logger.warning(
+                    "Plain-text retry %d/%d for section '%s' returned empty or invalid output.",
+                    attempt,
+                    self.MAX_SECTION_RETRIES,
+                    plan_sec.section_name,
+                )
+            if recovered_text:
+                is_ph = bool(
+                    getattr(plan_sec, "placeholder", False)
+                    or "[TO BE FILLED:" in recovered_text
+                )
+                sections.append(
+                    DraftSection(
+                        section_name=plan_sec.section_name,
+                        content=recovered_text,
+                        is_placeholder=is_ph,
+                    )
+                )
+            elif any(req in sec_key for req in _MANDATORY_SECTION_KEYS):
+                break
+
+        # ── Step C: Plain-text Abstract retry if initial Abstract failed/missing ─
+        needs_abs_retry = (
+            not abstract_text
+            or "generation failed" in abstract_text.lower()
+            or (self.initial_json_parse_failed and len(abstract_text.split()) < 150)
+        )
+        if needs_abs_retry:
+            recovered_abs = ""
+            for attempt in range(1, self.MAX_SECTION_RETRIES + 1):
+                self._check_writer_budget(writer_start)
+                candidate = await self._draft_single_section_plain_text(
+                    "Abstract",
+                    input_data,
+                    literature,
+                    sections,
+                    is_abstract=True,
+                )
+                if candidate and "generation failed" not in candidate.lower():
+                    recovered_abs = candidate
+                    if len(candidate.split()) >= 150 or attempt == self.MAX_SECTION_RETRIES:
+                        break
+            if recovered_abs:
+                abstract_text = recovered_abs
+
+        # ── Step D: Fail loudly — never export Generation Error or incomplete ───
+        if any(_norm_section_key(s.section_name) == "generation error" for s in sections):
+            raise RuntimeError(
+                "Paper generation failed: invalid fallback section encountered. Please click Retry."
+            )
+
         still_missing = self._find_missing_mandatory_sections(sections)
         if still_missing:
             raise RuntimeError(
-                f"Paper generation incomplete: missing required IEEE section(s): "
-                f"{', '.join(still_missing)}. Please retry generation."
+                f"Paper generation incomplete after {self.MAX_SECTION_RETRIES} retries: "
+                f"missing required IEEE section(s): {', '.join(still_missing)}. Please click Retry."
+            )
+
+        if not abstract_text.strip() or "generation failed" in abstract_text.lower():
+            raise RuntimeError(
+                "Paper generation incomplete: Abstract could not be generated cleanly. Please click Retry."
             )
 
         # Drop meta-sections (Title, Abstract, Index Terms, References) so they don't
@@ -156,8 +252,8 @@ class WriterAgent(BaseAgent):
 
         output = WriterOutput(
             sections=body_sections,
-            abstract=data.get("abstract", ""),
-            index_terms=data.get("index_terms", plan.index_terms),
+            abstract=abstract_text,
+            index_terms=data.get("index_terms") or plan.index_terms,
         )
 
         # ── Strip hallucinated citations not in the verified pool ─────────────
@@ -341,15 +437,128 @@ Fig. 1: Proposed system architecture and workflow for {d.title}
 
 Draft all sections now strictly from the Approved Fact Sheet and Citation Pool. Return only the JSON object."""
 
+    def _check_writer_budget(self, writer_start: float) -> None:
+        if (time.monotonic() - writer_start) >= self.MAX_WRITER_TOTAL_SECONDS:
+            raise RuntimeError(
+                f"Paper generation exceeded the {int(self.MAX_WRITER_TOTAL_SECONDS)}s writer time cap. "
+                "Please click Retry."
+            )
+
+    async def _draft_single_section_plain_text(
+        self,
+        section_name: str,
+        input_data: ResearchPaperInput,
+        literature: LiteratureOutput,
+        existing_sections: List[DraftSection],
+        *,
+        is_abstract: bool = False,
+        placeholder: bool = False,
+    ) -> str:
+        """
+        Draft one section (or Abstract) requesting plain text only (no JSON, no code fences).
+        Handles JSON responses gracefully if a mocked LLM returns JSON instead of plain text,
+        rejecting malformed/unmatched payloads so callers retry cleanly.
+        """
+        fact_sheet_text = format_fact_sheet_for_prompt(extract_fact_sheet(input_data))
+        pool_text = self._format_pool_text(literature)
+        outline = ", ".join(s.section_name for s in existing_sections) or "Standard IEEE sections"
+        has_results = bool(input_data.results and input_data.results.strip())
+
+        sys_prompt = (
+            "You are drafting one section of an IEEE conference paper using ONLY the Approved Fact Sheet and Citation Pool.\n"
+            "STRICT RULES:\n"
+            "1. Output ONLY plain academic prose — NO JSON, NO Markdown headings, NO code fences.\n"
+            "2. Cite references ONLY using bracketed numbers [n] from the Citation Pool.\n"
+            "3. NEVER invent metrics, dataset details, sample sizes, hardware, libraries, or results.\n"
+            "4. Use [TO BE FILLED: ...] markers for missing details instead of inventing values."
+        )
+        if is_abstract:
+            task_note = (
+                "Write ONLY the IEEE Abstract in 160 to 210 words (single cohesive paragraph). "
+                + ("Include real evaluation results from the Fact Sheet." if has_results else "End with a brief [TO BE FILLED: evaluation metrics] note since Results were not provided.")
+            )
+        else:
+            extra_fig = " Mention Fig. 1 once naturally in prose." if "methodology" in section_name.lower() else ""
+            ph_note = " Include [TO BE FILLED: evaluation results] placeholders cleanly." if (placeholder or ("result" in section_name.lower() and not has_results)) else ""
+            task_note = f"Write ONLY the body paragraphs for IEEE section '{section_name}' (without repeating the heading).{extra_fig}{ph_note}"
+
+        user_prompt = (
+            f"{fact_sheet_text}\n\n"
+            f"=== OUTLINE CONTEXT ===\n{outline}\n\n"
+            f"=== CITATION POOL ===\n{pool_text}\n\n"
+            f"=== TASK ===\n{task_note}\n"
+            "Output plain text paragraphs now:"
+        )
+        try:
+            raw = await chat_complete(
+                system_prompt=sys_prompt,
+                user_prompt=user_prompt,
+                temperature=0.3,
+                max_tokens=1800,
+                json_mode=False,
+            )
+        except Exception as exc:
+            self.logger.warning("Plain-text draft call failed for '%s': %s", section_name, exc)
+            return ""
+
+        cleaned = re.sub(r"```(?:json|markdown|text)?", "", (raw or "")).strip().rstrip("`").strip()
+        if not cleaned:
+            return ""
+
+        # If a test/provider still returned JSON, extract only matching content (never return raw JSON syntax)
+        if cleaned.startswith("{") or cleaned.startswith("["):
+            try:
+                obj = json.loads(cleaned)
+                if isinstance(obj, dict):
+                    if is_abstract:
+                        val = str(obj.get("abstract") or "").strip()
+                        return "" if "generation failed" in val.lower() else val
+                    target_key = _norm_section_key(section_name)
+                    for item in obj.get("sections", []):
+                        if isinstance(item, dict) and _norm_section_key(str(item.get("section_name", ""))) == target_key:
+                            return str(item.get("content") or "").strip()
+                    if obj.get("section_name") and _norm_section_key(str(obj.get("section_name"))) == target_key:
+                        return str(obj.get("content") or "").strip()
+            except Exception:
+                pass
+            return ""
+
+        # Strip accidental leading Markdown/Roman heading if model echoed section title on line 1
+        lines = cleaned.splitlines()
+        if lines and _norm_section_key(lines[0].lstrip("#").strip()) == _norm_section_key(section_name):
+            cleaned = "\n".join(lines[1:]).strip()
+
+        if not cleaned or "generation error" in cleaned.lower() or "writer agent output was truncated" in cleaned.lower():
+            return ""
+        # Reject truncated/malformed JSON fragments echoed outside {...} wrappers
+        if (
+            cleaned.count("{") != cleaned.count("}")
+            or re.search(r'"(?:abstract|sections|section_name|content|is_placeholder)"\s*:', cleaned)
+            or ( "{" in cleaned and re.search(r"\{[a-zA-Z_\"]", cleaned) )
+        ):
+            return ""
+        if len(re.findall(r"[A-Za-z]{2,}", cleaned)) < 4:
+            return ""
+        return cleaned
+
     def _parse_json(self, raw: str) -> dict:
         # Strip markdown fences
-        cleaned = re.sub(r"```(?:json)?", "", raw).strip().rstrip("`").strip()
+        cleaned = re.sub(r"```(?:json)?", "", raw or "").strip().rstrip("`").strip()
 
         # Try clean parse first
         try:
             return json.loads(cleaned)
         except json.JSONDecodeError as exc:
             self.logger.warning("Writer JSON parse failed (%s) — attempting repair…", exc)
+
+        # Try outermost JSON object slice if prose surrounded it
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            try:
+                return json.loads(cleaned[start : end + 1])
+            except json.JSONDecodeError:
+                pass
 
         # ── Repair strategy: truncated JSON ──────────────────────────────────
         # The model cut off mid-string. Try to recover what was parsed so far.
@@ -358,18 +567,13 @@ Draft all sections now strictly from the Approved Fact Sheet and Citation Pool. 
             self.logger.info("Writer JSON repaired successfully — recovered %d sections.", len(repaired.get("sections", [])))
             return repaired
 
-        # ── Last resort fallback ──────────────────────────────────────────────
-        self.logger.error("Writer JSON repair failed — returning empty draft.")
+        # ── Empty fallback (caller triggers plain-text per-section retries or fails loudly) ──
+        self.logger.warning("Writer JSON repair failed — marking parse failure for per-section plain-text retries.")
         return {
-            "abstract": "[Abstract generation failed — please retry]",
+            "abstract": "",
             "index_terms": [],
-            "sections": [
-                {
-                    "section_name": "Generation Error",
-                    "content": "The Writer Agent output was truncated. Please try generating again.",
-                    "is_placeholder": True,
-                }
-            ],
+            "sections": [],
+            "_parse_failed": True,
         }
 
     def _repair_truncated_json(self, text: str) -> dict | None:

@@ -52,6 +52,7 @@ function GeneratePage() {
   const [currentStage, setCurrentStage] = useState('input');
   const logRef = useRef(null);
   const abortRef = useRef(null);
+  const lastPayloadRef = useRef(null);
 
   useEffect(() => {
     return () => {
@@ -114,6 +115,7 @@ function GeneratePage() {
   }, [addLog]);
 
   const handleGenerateStart = useCallback(async (payload) => {
+    lastPayloadRef.current = payload;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -188,9 +190,25 @@ function GeneratePage() {
 
         {/* Pipeline error */}
         {pipelineError && (
-          <div className="error-banner" style={{ marginTop: 16 }} role="alert">
-            <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-            <div><strong>Pipeline error:</strong> {pipelineError}</div>
+          <div
+            className="error-banner"
+            style={{ marginTop: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
+            role="alert"
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+              <div><strong>Pipeline error:</strong> {pipelineError}</div>
+            </div>
+            {lastPayloadRef.current && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => handleGenerateStart(lastPayloadRef.current)}
+                disabled={isGenerating}
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
 
