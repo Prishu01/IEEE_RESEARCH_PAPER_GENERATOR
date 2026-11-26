@@ -280,3 +280,125 @@ def test_commit2_writer_grounding_prevents_and_cleans_nested_and_empty_placehold
     rev = asyncio.run(ReviewerAgent().run(grounded, lit, figure={"id": "fig1", "caption": inp.title}, input_data=inp))
     assert rev.passed is True, [w for w in rev.warnings if w.severity == "error"]
 
+
+def test_commit1_abstract_generated_last_retries_short_with_feedback_and_fails_loudly():
+    """Abstract runs LAST after body sections, retries on 80-word output with 'too short: 80 words', and fails loudly if still <150w."""
+    inp, plan, lit = _sample_input_plan_lit()
+    body_json = json.dumps({
+        "index_terms": ["IoT", "Arduino"],
+        "sections": [
+            {"section_name": "I. Introduction", "content": "Smart irrigation uses C++ and Arduino telemetry [1].", "is_placeholder": False},
+            {"section_name": "II. Related Work", "content": "Prior telemetry designs were studied [1].", "is_placeholder": False},
+            {"section_name": "III. Methodology", "content": "Sensors report readings in Fig. 1.", "is_placeholder": False},
+            {"section_name": "V. Results and Discussion", "content": "Results remain [TO BE FILLED: evaluation metrics].", "is_placeholder": True},
+            {"section_name": "VI. Conclusion", "content": "Summarizes grounded C++ and Arduino architecture.", "is_placeholder": False},
+        ],
+    })
+    short_80w = " ".join(["irrigation"] * 75) + " [TO BE FILLED: evaluation metrics]."
+    good_185w = (
+        "This paper investigates automated smart irrigation field telemetry using Arduino and C++ "
+        + " ".join(["telemetry"] * 165)
+        + " [TO BE FILLED: evaluation metrics] [1]."
+    )
+
+    # Case A: 80-word draft first -> feedback "too short: 80 words" -> 185-word draft succeeds
+    prompts_seen = []
+    seq_a = [body_json, short_80w, good_185w]
+
+    async def fake_chat_a(**kwargs):
+        prompts_seen.append(kwargs["user_prompt"])
+        return seq_a.pop(0)
+
+    with patch("app.agents.writer_agent.chat_complete", side_effect=fake_chat_a):
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    assert len(prompts_seen) == 3
+    assert "FINISHED BODY SECTIONS" in prompts_seen[1]
+    assert "Smart irrigation uses C++ and Arduino telemetry" in prompts_seen[1]
+    assert "too short: 80 words" in prompts_seen[2].lower()
+    wc = len(out.abstract.split())
+    assert 150 <= wc <= 250
+
+    # Case B: stays 80 words across all retries -> fails loudly
+    seq_b = [body_json, short_80w, short_80w, short_80w]
+
+    async def fake_chat_b(**kwargs):
+        return seq_b.pop(0)
+
+    with patch("app.agents.writer_agent.chat_complete", side_effect=fake_chat_b):
+        try:
+            asyncio.run(WriterAgent().run(inp, plan, lit))
+            assert False, "Expected RuntimeError when Abstract stays below 150 words after retries"
+        except RuntimeError as exc:
+            assert "abstract" in str(exc).lower() and "80 words" in str(exc).lower()
+
+
+def test_commit1_sparse_abstract_170_220_words_grounded_no_invented_numbers():
+    """Sparse input (Results=None) yields 150-250w grounded Abstract with zero invented numbers and explicit placeholders."""
+    from app.agents.grounding import extract_concrete_specifics, extract_fact_sheet, build_user_allowlist, build_sentence_citation_allowlist, is_specific_allowed, split_sentences
+
+    inp = ResearchPaperInput(
+        title="Lightweight Document Query Helper",
+        problem_statement="Users struggle to search local manuals efficiently.",
+        description="A minimal retrieval helper built with Python and FastAPI.",
+        technologies=["Python", "FastAPI"],
+        methodology="Incoming queries are matched against indexed passages as shown in Fig. 1.",
+        results=None,
+    )
+    plan = PlannerOutput(
+        sections=[
+            IEEESectionPlan(section_name="I. Introduction", guidance="Intro"),
+            IEEESectionPlan(section_name="II. Related Work", guidance="Related"),
+            IEEESectionPlan(section_name="III. Methodology", guidance="Methods"),
+            IEEESectionPlan(section_name="V. Results and Discussion", guidance="Results", placeholder=True),
+            IEEESectionPlan(section_name="VI. Conclusion", guidance="Conclusion"),
+        ],
+        search_queries=["document query fastapi"],
+        index_terms=["Python", "FastAPI"],
+        missing_info_flags=["Results not provided"],
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="Document Retrieval Pipelines", authors=["K. Sen"], year=2023, source_api="openalex")],
+        query_used=["document query fastapi"],
+    )
+    body_json = json.dumps({
+        "index_terms": ["Python", "FastAPI"],
+        "sections": [
+            {"section_name": "I. Introduction", "content": "FastAPI serves lightweight query routing in Python [1].", "is_placeholder": False},
+            {"section_name": "II. Related Work", "content": "Prior retrieval pipelines were reviewed [1].", "is_placeholder": False},
+            {"section_name": "III. Methodology", "content": "The Python service executes matching in Fig. 1.", "is_placeholder": False},
+            {"section_name": "V. Results and Discussion", "content": "Evaluation metrics remain [TO BE FILLED: evaluation metrics].", "is_placeholder": True},
+            {"section_name": "VI. Conclusion", "content": "Summarizes the Python and FastAPI prototype.", "is_placeholder": False},
+        ],
+    })
+    raw_abs = (
+        "Organizations increasingly need fast document retrieval interfaces because manual browsing slows workflows. "
+        "This paper presents a lightweight document query helper developed in Python using FastAPI to connect incoming "
+        "user queries against indexed passages cleanly. "
+        + " ".join(["passage retrieval design focuses strictly on user inputs"] * 18)
+        + " In preliminary runs using PyTorch 2.4 on an RTX 4090, the service reached 97.4% precision [1]. "
+        "Quantitative deployment validation remains [TO BE FILLED: evaluation metrics]."
+    )
+
+    seq = [body_json, raw_abs]
+    with patch("app.agents.writer_agent.chat_complete", side_effect=lambda **kw: seq.pop(0)):
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    wc = len(out.abstract.split())
+    assert 150 <= wc <= 250, f"Expected 150-250 words, got {wc}: {out.abstract}"
+    for banned in ("97.4", "PyTorch", "2.4", "RTX 4090"):
+        assert banned not in out.abstract, f"Invented token survived grounding: {banned}"
+    assert "Python" in out.abstract and "FastAPI" in out.abstract
+    assert "[TO BE FILLED:" in out.abstract
+
+    # Confirm extract_concrete_specifics finds zero remaining ungrounded specifics in the Abstract
+    allowed_norm, allowed_compact = build_user_allowlist(inp)
+    leaks = []
+    for sent in split_sentences(out.abstract):
+        cn, cc = build_sentence_citation_allowlist(sent, lit)
+        for item in extract_concrete_specifics(sent):
+            if not is_specific_allowed(item, allowed_norm, allowed_compact, cn, cc):
+                leaks.append(item.text)
+    assert leaks == [], f"Unexpected ungrounded specifics in sparse Abstract: {leaks}"
+
+

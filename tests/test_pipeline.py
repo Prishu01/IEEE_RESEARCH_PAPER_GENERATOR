@@ -709,6 +709,7 @@ def test_writer_grounding_replaces_invented_metrics_when_results_blank():
 
     fabricated_llm_json = json.dumps({
         "abstract": (
+            " ".join(["context"] * 130) + " "
             "We propose MobileNetV3 delivering 94.3% accuracy and competitive accuracy "
             "at sub-90 ms latency on a Raspberry Pi 4 in 3.2 MB, outperforming state-of-the-art methods [1]."
         ),
@@ -887,16 +888,17 @@ def test_writer_recovers_missing_sections_via_followup(caplog):
             {"section_name": "VI. Conclusion", "content": "Paper concluded cleanly.", "is_placeholder": False},
         ]
     })
+    abstract_third = " ".join(["summary"] * 165) + " MobileNetV3 workflow [TO BE FILLED: results] [1]."
 
     with caplog.at_level(logging.INFO), \
          patch("app.agents.writer_agent.chat_complete", new_callable=AsyncMock) as m_chat:
-        m_chat.side_effect = [truncated_first, followup_second]
+        m_chat.side_effect = [truncated_first, followup_second, abstract_third]
         out = asyncio.run(WriterAgent().run(inp, plan, lit))
 
     sec_names = " | ".join(s.section_name.lower() for s in out.sections)
     assert "results" in sec_names
     assert "conclusion" in sec_names
-    assert m_chat.call_count == 2
+    assert m_chat.call_count == 3
     assert "Recovered 2 missing section(s) via follow-up pass." in caplog.text
 
 
@@ -1218,6 +1220,7 @@ def test_user_details_preserved_untouched():
 
     llm_json = json.dumps({
         "abstract": (
+            " ".join(["context"] * 135) + " "
             f"We present a RAG chatbot over {dataset_desc} using FAISS, LangChain, "
             "Sentence Transformers, FastAPI, and React. Evaluation is [TO BE FILLED: evaluation metrics]."
         ),
@@ -1294,7 +1297,7 @@ def test_writer_strips_design_params_unlisted_tools_and_versions():
     )
 
     llm_json = json.dumps({
-        "abstract": "Presents a RAG chatbot over PDFs. Evaluation is [TO BE FILLED: latency].",
+        "abstract": " ".join(["context"] * 145) + " Presents a RAG chatbot over PDFs. Evaluation is [TO BE FILLED: latency].",
         "index_terms": ["RAG"],
         "sections": [
             {"section_name": "I. Introduction", "content": "Uses Sentence Transformers [1].", "is_placeholder": False},
@@ -1388,6 +1391,7 @@ def test_regression_3b3ebcf5_grounding():
 
     llm_3b3ebcf5 = json.dumps({
         "abstract": (
+            " ".join(["context"] * 60) + " "
             "Retrieval-Augmented Generation (RAG) has emerged as a powerful paradigm for knowledge-aware question answering, "
             "yet its application to university-specific policy documents remains underexplored. This work presents a RAG-based "
             "chatbot that answers student queries solely from official university PDFs, ensuring factual consistency and source "
@@ -1518,6 +1522,7 @@ def test_regression_fa1437f8_grounding():
 
     llm_fa1437f8 = json.dumps({
         "abstract": (
+            " ".join(["context"] * 130) + " "
             "This work presents a MobileNetV3 classifier on PlantVillage maintaining sub\u2011100\u202fms inference latency "
             "on a Raspberry\u202fPi\u202f4. The resulting model occupies 3.2\u202fMB and delivers 94.3\u202f% top\u20111 accuracy, "
             "outperforming several state\u2011of\u2011the\u2011art baselines [1]."

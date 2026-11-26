@@ -53,8 +53,7 @@ _SYSTEM_PROMPT = """
 You are the Writer Agent in a multi-agent IEEE research paper generator.
 
 RULES (strictly enforced):
-1. Draft each IEEE section in formal academic English. Keep sections SHORT and focused:
-   - Abstract: 120-150 words
+1. Draft each requested IEEE body section in formal academic English. Keep sections concise and focused:
    - Introduction: 100-130 words
    - Related Work: 100-130 words (cite relevant references)
    - Methodology: 130-160 words
@@ -62,6 +61,7 @@ RULES (strictly enforced):
    - Results and Discussion: 120-150 words
    - Conclusion: 80-100 words
    - Future Work: 60-80 words
+   (Do NOT write the Abstract here; it will be drafted separately after all body sections finish.)
 2. FACT SHEET BOUNDARY (CRITICAL): Draft strictly from the APPROVED FACT SHEET and the verified CITATION POOL. Every claim in Related Work saying "validated", "demonstrated", or "shown in prior studies" MUST have a matching citation [n] whose title/abstract supports it.
 3. Do NOT invent any citation numbers beyond what is in the pool.
 4. GROUNDING RULE (CRITICAL): Any number, physical/engineering unit, metric (%, MB, ms, FPS, Hz, kW, dB, accuracy, F1, RMSE), hyperparameter (epochs, learning rate, batch size, top-k=N, chunk size/overlap, embedding dimension), named model variant, unlisted library/tool/protocol/dataset, software version, hardware model/version, index type, or study/sample size MUST come explicitly from the APPROVED FACT SHEET (or be backed by [n] on that sentence).
@@ -69,11 +69,10 @@ RULES (strictly enforced):
    - If a specific value is NOT in the Fact Sheet, NEVER invent it — write generic wording or an explicit placeholder such as [TO BE FILLED: parameter], [TO BE FILLED: model name], [TO BE FILLED: dataset], [TO BE FILLED: accuracy], or [TO BE FILLED: epochs].
 5. IMPLEMENTATION SECTION RULE: If the user supplied no implementation details beyond Technologies, keep the Implementation section generic and built ONLY from the Fact Sheet — do NOT invent filenames, endpoints, libraries, version numbers, containerization, or deployment details.
 6. NO INVENTED RESULTS OR COMPARATIVE CLAIMS: NEVER write comparative claims ("outperforms", "state-of-the-art", "competitive accuracy") or outcome claims ("preliminary evaluations demonstrate", "early results suggest", "demonstrates the feasibility", "delivers accurate") unless backed by the user's Results field.
-7. When Results is blank / "Not provided", Abstract and Conclusion MUST only describe what was built and what will be evaluated, and BOTH Abstract and Results and Discussion MUST use [TO BE FILLED: ...] placeholders (with "is_placeholder": true on Results and Discussion).
+7. When Results is blank / "Not provided", Conclusion MUST only describe what was built and what will be evaluated, and Results and Discussion MUST use [TO BE FILLED: ...] placeholders (with "is_placeholder": true on Results and Discussion).
 8. A system architecture diagram exists as "Fig. 1: <caption>". You MUST cite it once in the Methodology section as "Fig. 1" (e.g., "The proposed architecture is illustrated in Fig. 1.").
 9. Return ONLY a valid JSON object — no text before or after. Schema:
 {
-  "abstract": "<120-150 word abstract>",
   "index_terms": ["term1", "term2", "term3", "term4"],
   "sections": [
     {"section_name": "<name>", "content": "<text>", "is_placeholder": false}
@@ -132,7 +131,6 @@ class WriterAgent(BaseAgent):
             if s.get("section_name")
             and _norm_section_key(s.get("section_name", "")) != "generation error"
         ]
-        abstract_text = (data.get("abstract") or "").strip()
 
         # ── Step A: Batch follow-up JSON pass only when partial JSON succeeded ─
         missing_planned = self._find_missing_planned_sections(sections, plan)
@@ -204,31 +202,7 @@ class WriterAgent(BaseAgent):
             elif any(req in sec_key for req in _MANDATORY_SECTION_KEYS):
                 break
 
-        # ── Step C: Plain-text Abstract retry if initial Abstract failed/missing ─
-        needs_abs_retry = (
-            not abstract_text
-            or "generation failed" in abstract_text.lower()
-            or (self.initial_json_parse_failed and len(abstract_text.split()) < 150)
-        )
-        if needs_abs_retry:
-            recovered_abs = ""
-            for attempt in range(1, self.MAX_SECTION_RETRIES + 1):
-                self._check_writer_budget(writer_start)
-                candidate = await self._draft_single_section_plain_text(
-                    "Abstract",
-                    input_data,
-                    literature,
-                    sections,
-                    is_abstract=True,
-                )
-                if candidate and "generation failed" not in candidate.lower():
-                    recovered_abs = candidate
-                    if len(candidate.split()) >= 150 or attempt == self.MAX_SECTION_RETRIES:
-                        break
-            if recovered_abs:
-                abstract_text = recovered_abs
-
-        # ── Step D: Fail loudly — never export Generation Error or incomplete ───
+        # ── Step C: Fail loudly if body sections are invalid or incomplete ─────
         if any(_norm_section_key(s.section_name) == "generation error" for s in sections):
             raise RuntimeError(
                 "Paper generation failed: invalid fallback section encountered. Please click Retry."
@@ -241,11 +215,6 @@ class WriterAgent(BaseAgent):
                 f"missing required IEEE section(s): {', '.join(still_missing)}. Please click Retry."
             )
 
-        if not abstract_text.strip() or "generation failed" in abstract_text.lower():
-            raise RuntimeError(
-                "Paper generation incomplete: Abstract could not be generated cleanly. Please click Retry."
-            )
-
         # Drop meta-sections (Title, Abstract, Index Terms, References) so they don't
         # duplicate exported document blocks or trigger false placeholder warnings.
         body_sections = [
@@ -253,23 +222,38 @@ class WriterAgent(BaseAgent):
             if _norm_section_key(s.section_name) not in _META_SECTION_NAMES
         ]
 
-        output = WriterOutput(
+        valid_nums = {p.ref_number for p in literature.papers}
+        body_output = WriterOutput(
             sections=body_sections,
-            abstract=abstract_text,
+            abstract="",
             index_terms=data.get("index_terms") or plan.index_terms,
         )
+        body_output = self._sanitize_citations(body_output, valid_nums)
+        body_output = self._enforce_grounding(body_output, input_data, literature=literature)
+        body_changes = list(getattr(self, "last_grounding_changes", []))
+        body_output = self._ensure_figure_citation(body_output)
 
-        # ── Strip hallucinated citations not in the verified pool ─────────────
-        valid_nums = {p.ref_number for p in literature.papers}
-        output = self._sanitize_citations(output, valid_nums)
+        # ── Step D: Generate Abstract LAST from Fact Sheet + finished sections ─
+        final_abstract = await self._draft_abstract_from_sections(
+            input_data=input_data,
+            literature=literature,
+            body_sections=body_output.sections,
+            valid_nums=valid_nums,
+            writer_start=writer_start,
+        )
+        abs_changes = list(getattr(self, "last_grounding_changes", []))
+        self.last_grounding_changes = body_changes + abs_changes
 
-        # ── Enforce strict grounding against user input + [n] citations ──────
-        output = self._enforce_grounding(output, input_data, literature=literature)
+        output = WriterOutput(
+            sections=body_output.sections,
+            abstract=final_abstract,
+            index_terms=body_output.index_terms,
+        )
 
-        # ── Ensure Fig. 1 is cited once in Methodology ─────────────────────────
-        output = self._ensure_figure_citation(output)
-
-        self.log(f"Drafted {len(output.sections)} sections.")
+        self.log(
+            f"Drafted {len(output.sections)} sections "
+            f"(Abstract: {len(final_abstract.split())} words)."
+        )
         return output
 
     async def regenerate_section(
@@ -292,12 +276,17 @@ class WriterAgent(BaseAgent):
         is_abstract = _norm_section_key(section_name) == "abstract"
 
         if is_abstract:
+            section_ctx = "\n".join(
+                f"- {s.section_name}: {s.content[:180].strip()}" for s in existing_sections
+            ) or "Standard IEEE sections"
             prompt = (
                 f"{fact_sheet_text}\n\n"
                 f"=== TASK: REGENERATE ABSTRACT ONLY ===\n"
-                f"Current paper sections: {outline}\n"
+                f"Target length: 170–220 words (single cohesive paragraph). "
+                f"Use ONLY the Fact Sheet and finished sections below; do NOT invent numbers or specifics.\n"
+                f"Finished sections:\n{section_ctx}\n"
                 f"=== CITATION POOL ===\n{pool_text}\n\n"
-                f'Return ONLY valid JSON: {{"abstract": "<120-150 word abstract>"}}'
+                f'Return ONLY valid JSON: {{"abstract": "<170-220 word abstract>"}}'
             )
         else:
             prompt = (
@@ -477,8 +466,8 @@ Draft all sections now strictly from the Approved Fact Sheet and Citation Pool. 
         )
         if is_abstract:
             task_note = (
-                "Write ONLY the IEEE Abstract in 160 to 210 words (single cohesive paragraph). "
-                + ("Include real evaluation results from the Fact Sheet." if has_results else "End with a brief [TO BE FILLED: evaluation metrics] note since Results were not provided.")
+                "Write ONLY the IEEE Abstract in 170 to 220 words (single cohesive paragraph). "
+                + ("Include real evaluation results from the Fact Sheet." if has_results else "Use [TO BE FILLED: evaluation metrics] placeholders where data is missing and NEVER invent numbers to pad length.")
             )
         else:
             extra_fig = " Mention Fig. 1 once naturally in prose." if "methodology" in section_name.lower() else ""
@@ -543,6 +532,127 @@ Draft all sections now strictly from the Approved Fact Sheet and Citation Pool. 
         if len(re.findall(r"[A-Za-z]{2,}", cleaned)) < 4:
             return ""
         return cleaned
+
+    async def _draft_abstract_from_sections(
+        self,
+        input_data: ResearchPaperInput,
+        literature: LiteratureOutput,
+        body_sections: List[DraftSection],
+        valid_nums: set,
+        writer_start: float,
+    ) -> str:
+        """
+        Draft the IEEE Abstract LAST from the Approved Fact Sheet and finished
+        body sections targeting 170–220 words. Counts words in code, enforces
+        grounding before checking word count, and retries up to
+        MAX_SECTION_RETRIES times with explicit length feedback before failing
+        loudly if still outside 150–250 words.
+        """
+        fact_sheet_text = format_fact_sheet_for_prompt(extract_fact_sheet(input_data))
+        pool_text = self._format_pool_text(literature)
+        section_summaries = "\n".join(
+            f"- {sec.section_name}: {sec.content[:220].strip()}"
+            for sec in body_sections
+        ) or "(No body sections available)"
+        has_results = bool(input_data.results and input_data.results.strip())
+
+        sys_prompt = (
+            "You are drafting ONLY the Abstract of an IEEE research paper AFTER all body sections are written.\n"
+            "STRICT RULES:\n"
+            "1. Output ONLY plain academic prose in ONE cohesive paragraph — NO headings, NO JSON, NO code fences.\n"
+            "2. Length target: 170 to 220 words (strictly between 150 and 250 words).\n"
+            "3. Summarize problem statement, objective, methodology, architecture/technologies, and evaluation status "
+            "strictly from the Approved Fact Sheet and the Finished Sections below.\n"
+            "4. NEVER invent numbers, metrics, dataset details, sample sizes, hardware, libraries, or outcomes to pad word count.\n"
+            "5. If Results were not provided, explicitly include [TO BE FILLED: evaluation metrics] placeholder(s)."
+        )
+        results_rule = (
+            "Include ONLY the real results from the Fact Sheet."
+            if has_results
+            else "Results are blank: describe what was built and use [TO BE FILLED: evaluation metrics] placeholders; do NOT invent findings."
+        )
+
+        feedback_note = ""
+        last_wc = 0
+        max_attempts = 1 + self.MAX_SECTION_RETRIES
+        for attempt in range(1, max_attempts + 1):
+            self._check_writer_budget(writer_start)
+            user_prompt = (
+                f"{fact_sheet_text}\n\n"
+                f"=== FINISHED BODY SECTIONS ===\n{section_summaries}\n\n"
+                f"=== CITATION POOL ===\n{pool_text}\n\n"
+                f"=== TASK ===\n"
+                f"Write a single cohesive IEEE Abstract of 170 to 220 words covering problem context, "
+                f"methodology workflow, stack/design, and planned or observed outcomes. {results_rule}"
+                f"{feedback_note}\n\n"
+                f"Output ONLY the Abstract paragraph:"
+            )
+            try:
+                raw = await chat_complete(
+                    system_prompt=sys_prompt,
+                    user_prompt=user_prompt,
+                    temperature=0.3,
+                    max_tokens=1024,
+                    json_mode=False,
+                )
+            except Exception as exc:
+                self.logger.warning("Abstract generation attempt %d/%d failed: %s", attempt, max_attempts, exc)
+                raw = ""
+
+            cleaned = re.sub(r"```(?:json|markdown|text)?", "", (raw or "")).strip().rstrip("`").strip()
+            candidate = ""
+            if cleaned.startswith("{"):
+                try:
+                    obj = json.loads(cleaned)
+                    if isinstance(obj, dict):
+                        candidate = str(obj.get("abstract") or "").strip()
+                except Exception:
+                    candidate = ""
+            else:
+                lines = cleaned.splitlines()
+                if lines and lines[0].lstrip("#").strip().lower().rstrip(":") == "abstract":
+                    cleaned = "\n".join(lines[1:]).strip()
+                candidate = cleaned
+
+            # Enforce citations + grounding BEFORE counting words so placeholders & stripping are final
+            abs_only = WriterOutput(abstract=candidate, index_terms=[], sections=[])
+            abs_only = self._sanitize_citations(abs_only, valid_nums)
+            abs_only = self._enforce_grounding(abs_only, input_data, literature=literature)
+            grounded_abs = re.sub(r"\s+", " ", (abs_only.abstract or "").strip())
+
+            wc = len(grounded_abs.split())
+            last_wc = wc
+            if grounded_abs and "generation failed" not in grounded_abs.lower() and 150 <= wc <= 250:
+                return grounded_abs
+
+            if not grounded_abs or "generation failed" in grounded_abs.lower():
+                feedback_note = (
+                    "\n\n=== FEEDBACK ===\nPrevious draft was empty or invalid. "
+                    "Write 170–220 words strictly from the Approved Fact Sheet and finished sections."
+                )
+            elif wc < 150:
+                feedback_note = (
+                    f"\n\n=== FEEDBACK ===\nPrevious draft was too short: {wc} words (IEEE requires >= 150). "
+                    "Expand to 170–220 words by clearly explaining the problem motivation, methodology pipeline, "
+                    "and component roles strictly from the Approved Fact Sheet and finished sections. "
+                    "Keep [TO BE FILLED: ...] for missing data and NEVER invent numbers or specifics."
+                )
+            else:
+                feedback_note = (
+                    f"\n\n=== FEEDBACK ===\nPrevious draft was too long: {wc} words (IEEE recommends <= 250). "
+                    "Condense to 170–220 words while keeping all grounded facts and placeholders."
+                )
+            self.logger.warning(
+                "Abstract attempt %d/%d outside 150–250 words (%d words); retrying with feedback.",
+                attempt,
+                max_attempts,
+                wc,
+            )
+
+        raise RuntimeError(
+            f"Paper generation incomplete: Abstract failed length check ({last_wc} words; needs 150–250) "
+            f"after {self.MAX_SECTION_RETRIES} retries. Please click Retry."
+        )
 
     def _parse_json(self, raw: str) -> dict:
         # Strip markdown fences
