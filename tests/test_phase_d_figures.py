@@ -135,13 +135,20 @@ def test_upload_png_jpg_strips_metadata_uses_random_name_and_validates_limits():
                 assert r_trav.status_code in (400, 404), f"Unexpected {r_trav.status_code} for {url_path}"
                 assert "API_KEY" not in r_trav.text
 
-            # 2. Spoofed extension (.png containing HTML/text) rejected cleanly
+            # 2. Spoofed extension (.png containing HTML/text) and traversal filename rejected cleanly
             r_spoof = client.post(
                 f"/papers/{paper_id}/figures",
                 data={"caption": "Spoof", "section_name": "I. Introduction"},
-                files={"file": ("../evil_name.png", b"<html>not a png</html>", "image/png")},
+                files={"file": ("renamed_text.png", b"<html>not a png</html>", "image/png")},
             )
             assert r_spoof.status_code == 400
+
+            r_bad_fname = client.post(
+                f"/papers/{paper_id}/figures",
+                data={"caption": "Traversal Upload", "section_name": "I. Introduction"},
+                files={"file": ("../../x.png", _make_png_bytes(), "image/png")},
+            )
+            assert r_bad_fname.status_code == 400
 
             # 3. Over-5MB payload rejected cleanly
             oversized = b"\x89PNG\r\n\x1a\n" + (b"\x00" * MAX_IMAGE_BYTES)

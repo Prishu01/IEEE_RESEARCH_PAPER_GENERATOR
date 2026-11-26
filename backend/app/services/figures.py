@@ -114,7 +114,8 @@ def validate_and_store_image(raw_bytes: bytes, declared_filename: str = "") -> T
     Validate real PNG/JPG image, strip metadata, save under FIGURES_DIR with a random
     UUID4 filename, and return (saved_path, filename).
     """
-    _ = declared_filename  # intentionally never trusted
+    if declared_filename and (".." in declared_filename or "/" in declared_filename or "\\" in declared_filename):
+        raise ValueError("Invalid filename: path traversal characters are not allowed.")
     clean_bytes, ext = strip_metadata_and_encode(raw_bytes)
     fname = f"{uuid.uuid4().hex}.{ext}"
     dest = resolve_figure_path(fname)
