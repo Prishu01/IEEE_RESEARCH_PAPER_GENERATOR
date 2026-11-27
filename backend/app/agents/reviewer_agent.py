@@ -222,10 +222,18 @@ class ReviewerAgent(BaseAgent):
             re.IGNORECASE,
         )
 
+        placeholder_bracket_re = re.compile(
+            r"\[(?:TO BE FILLED\s*:|Insert)\s*([^\]]+)\]",
+            re.IGNORECASE,
+        )
+
         blocks = [("Abstract", writer.abstract or "", False)] + [
             (sec.section_name, sec.content or "", sec.is_placeholder)
             for sec in writer.sections
         ]
+        grouped_labels: List[str] = []
+        total_placeholders = 0
+
         for sec_name, text, is_ph in blocks:
             if nested_re.search(text):
                 warnings.append(
@@ -243,17 +251,34 @@ class ReviewerAgent(BaseAgent):
                         section=sec_name,
                     )
                 )
-            if sec_name != "Abstract" and (is_ph or "[Insert" in text or "[TO BE FILLED:" in text):
-                warnings.append(
-                    ReviewWarning(
-                        severity="warning",
-                        message=(
-                            f"Section '{sec_name}' contains a placeholder. "
-                            "Please fill in the actual content before submission."
-                        ),
-                        section=sec_name,
-                    )
+
+            labels = [
+                lbl
+                for lbl in (
+                    re.sub(r"\s+", " ", m.group(1)).strip(" .,:;!?-")
+                    for m in placeholder_bracket_re.finditer(text)
                 )
+                if lbl
+            ]
+            if sec_name != "Abstract" and is_ph and not labels:
+                labels = ["section content"]
+            if labels:
+                total_placeholders += len(labels)
+                unique_labels = list(dict.fromkeys(labels))
+                grouped_labels.append(f"{sec_name} ({', '.join(unique_labels)})")
+
+        if total_placeholders > 0:
+            noun = "placeholder needs" if total_placeholders == 1 else "placeholders need"
+            warnings.append(
+                ReviewWarning(
+                    severity="warning",
+                    message=(
+                        f"{total_placeholders} {noun} your data: "
+                        + "; ".join(grouped_labels)
+                        + "."
+                    ),
+                )
+            )
         return warnings
 
     # ── Abstract length ───────────────────────────────────────────────────────

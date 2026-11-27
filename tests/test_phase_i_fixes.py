@@ -555,4 +555,44 @@ def test_commit3_writer_prompt_token_reduction():
     assert len(batch_prompt) < 3500
 
 
+def test_commit4_reviewer_groups_placeholder_warnings_keeping_errors_separate():
+    """Multiple placeholders across sections collapse into ONE grouped warning while errors stay separate."""
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="Telemetry Survey", authors=["A. Roy"], year=2023, source_api="openalex")],
+        query_used=[],
+    )
+    draft = WriterOutput(
+        abstract=" ".join(["summary"] * 165) + " [TO BE FILLED: evaluation metrics] [1].",
+        index_terms=["IoT"],
+        sections=[
+            DraftSection(section_name="I. Introduction", content="Uses [TO BE FILLED: microcontroller board] sensors [1].", is_placeholder=False),
+            DraftSection(section_name="II. Related Work", content="Prior studies exist [1].", is_placeholder=False),
+            DraftSection(section_name="III. Methodology", content="Architecture shown in Fig. 1.", is_placeholder=False),
+            DraftSection(
+                section_name="V. Results and Discussion",
+                content="Latency was [TO BE FILLED: latency ms] and F1 was [TO BE FILLED: F1 score].",
+                is_placeholder=True,
+            ),
+            DraftSection(section_name="VI. Conclusion", content="Concludes design [TO BE FILLED:.].", is_placeholder=False),
+        ],
+    )
+    rev = asyncio.run(ReviewerAgent().run(draft, lit, figure={"id": "fig1", "caption": "Arch"}))
+    assert rev.passed is False  # malformed '[TO BE FILLED:.]' keeps severity="error"
+    errs = [w for w in rev.warnings if w.severity == "error"]
+    assert any("Malformed or empty placeholder" in w.message for w in errs)
+
+    ph_warnings = [w for w in rev.warnings if w.severity == "warning" and "your data" in w.message]
+    assert len(ph_warnings) == 1
+    msg = ph_warnings[0].message
+    assert msg.startswith("4 placeholders need your data:")
+    for expected in (
+        "Abstract (evaluation metrics)",
+        "I. Introduction (microcontroller board)",
+        "V. Results and Discussion (latency ms, F1 score)",
+    ):
+        assert expected in msg
+    assert not any("contains a placeholder" in w.message for w in rev.warnings)
+
+
+
 
