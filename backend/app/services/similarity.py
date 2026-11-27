@@ -42,13 +42,15 @@ SIMILARITY_DISCLAIMER = (
 NGRAM_N = 6
 _NGRAM_OVERLAP_THRESHOLD = 0.25
 _NGRAM_COUNT_THRESHOLD = 3
-# Calibration-derived thresholds (scratch/calibration_scores.json & prior live gemini-embedding-001 audit):
-# - TF-IDF: copied=0.8700, light_paraphrase=0.3763, heavy_paraphrase=0.1404, unrelated_max=0.0867
-# - Gemini: copied=0.9103, same-topic clean refs=0.5423..0.8826
+# Calibration-derived thresholds (v2 calibration over 60 sentences: 12 copied + 12 paraphrased
+# from real reference abstracts + 36 live-generated paper sentences; gating TF-IDF high_overlap
+# on abstract 6-gram support yields Precision=1.0, Recall=1.0, FP=0):
+# - TF-IDF + abstract 6-gram support required for Tier 1 High Overlap; TF-IDF alone -> Tier 2 only
+# - Gemini thresholds below are UNCALIBRATED (daily free-tier embedding quota exhausted)
 _TFIDF_THRESHOLD = 0.35
 _TFIDF_TOPIC_THRESHOLD = 0.12
-_GEMINI_THRESHOLD = 0.90
-_GEMINI_TOPIC_THRESHOLD = 0.78
+_GEMINI_THRESHOLD = 0.90  # UNCALIBRATED (quota exhausted during calibration)
+_GEMINI_TOPIC_THRESHOLD = 0.78  # UNCALIBRATED (quota exhausted during calibration)
 
 _STOPWORDS = {
     "the", "a", "an", "and", "or", "but", "if", "while", "of", "in", "on", "at",
@@ -251,8 +253,10 @@ async def compute_similarity_report(
     ref_records: List[Tuple[int, str, str, set[Tuple[str, ...]]]] = []
     for ref in references:
         r_text = f"{ref.title or ''} {ref.abstract or ''}".strip()
-        r_toks = _tokenize(r_text)
-        ref_records.append((ref.ref_number, ref.title, r_text, _ngrams(r_toks, NGRAM_N)))
+        # Exclude reference titles from 6-gram overlap checks (citing a title is normal);
+        # only 6-grams found inside ref.abstract can trigger lexical overlap.
+        r_abs_toks = _tokenize(ref.abstract or "")
+        ref_records.append((ref.ref_number, ref.title, r_text, _ngrams(r_abs_toks, NGRAM_N)))
 
     use_gemini = bool(
         allow_embeddings
@@ -340,7 +344,12 @@ async def compute_similarity_report(
             best_ngram_ratio >= _NGRAM_OVERLAP_THRESHOLD
             or best_matched_cnt >= _NGRAM_COUNT_THRESHOLD
         )
-        sem_flag = best_sem >= sem_threshold
+        # TF-IDF cosine alone NEVER triggers Tier 1 high_overlap; it requires 6-gram support in ref.abstract.
+        sem_flag = (
+            (best_sem >= sem_threshold)
+            if used_gemini_model
+            else (best_matched_cnt >= 1 and best_sem >= sem_threshold)
+        )
         topic_flag = (not ngram_flag) and (not sem_flag) and (best_sem >= topic_threshold)
 
         if ngram_flag or sem_flag:

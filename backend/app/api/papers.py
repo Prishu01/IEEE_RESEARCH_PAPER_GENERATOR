@@ -208,6 +208,13 @@ async def _rebuild_exports_and_review(
     paper_dict["abstract"] = writer_out.abstract
     paper_dict["index_terms"] = writer_out.index_terms
     paper_dict["sections"] = [s.model_dump() for s in writer_out.sections]
+    hydrated_refs = _hydrate_reference_abstracts(list(literature.papers), record)
+    literature = LiteratureOutput(papers=hydrated_refs, query_used=literature.query_used)
+    abs_map = dict(record.get("reference_abstracts") or {})
+    for r in hydrated_refs:
+        if (r.title or "").strip() and (r.abstract or "").strip():
+            abs_map.setdefault(r.title.strip().lower(), r.abstract or "")
+    record["reference_abstracts"] = abs_map
     paper_dict["references"] = [r.model_dump() for r in literature.papers]
     paper_dict["reviewer_report"] = review.model_dump()
     sim_report = await compute_similarity_report(
@@ -280,10 +287,35 @@ async def update_paper_sections(paper_id: str, req: PaperUpdateRequest):
     return GeneratedPaperResponse(**updated_paper)
 
 
+def _hydrate_reference_abstracts(refs: List[PaperReference], record: Dict[str, Any]) -> List[PaperReference]:
+    """Restore stored abstracts onto PaperReference entries if missing."""
+    abs_map: Dict[str, str] = {}
+    for k, v in (record.get("reference_abstracts") or {}).items():
+        if isinstance(k, str) and isinstance(v, str) and v.strip():
+            abs_map[k.strip().lower()] = v.strip()
+    for raw_ref in (record.get("all_references") or []) + (record.get("original_references") or []):
+        if isinstance(raw_ref, dict):
+            t = str(raw_ref.get("title") or "").strip().lower()
+            a = str(raw_ref.get("abstract") or "").strip()
+            if t and a:
+                abs_map.setdefault(t, a)
+    out: List[PaperReference] = []
+    for r in refs:
+        if not (r.abstract or "").strip():
+            stored = abs_map.get((r.title or "").strip().lower())
+            if stored:
+                r = r.model_copy(update={"abstract": stored})
+        out.append(r)
+    return out
+
+
 def _merge_reference_pool(paper_dict: Dict[str, Any], record: Dict[str, Any]) -> List[PaperReference]:
-    """Combine active references with stored extra pool references while preserving active ref numbers."""
-    active_refs = [PaperReference(**r) for r in paper_dict.get("references", [])]
-    all_refs = [PaperReference(**r) for r in (record.get("all_references") or paper_dict.get("references", []))]
+    """Combine active references with stored extra pool references while preserving active ref numbers and abstracts."""
+    active_refs = _hydrate_reference_abstracts([PaperReference(**r) for r in paper_dict.get("references", [])], record)
+    all_refs = _hydrate_reference_abstracts(
+        [PaperReference(**r) for r in (record.get("all_references") or paper_dict.get("references", []))],
+        record,
+    )
     active_keys = {(r.title.lower(), r.year) for r in active_refs}
     max_num = max((r.ref_number for r in active_refs), default=0)
     merged_pool = list(active_refs)

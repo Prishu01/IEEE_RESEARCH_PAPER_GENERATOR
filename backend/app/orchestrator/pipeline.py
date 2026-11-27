@@ -258,6 +258,11 @@ async def run_pipeline(
                 "original_sections": [s.model_dump() for s in draft.sections],
                 "original_references": [r.model_dump() for r in literature.papers],
                 "all_references": [r.model_dump() for r in (literature.papers + extra_refs)],
+                "reference_abstracts": {
+                    r.title.strip().lower(): (r.abstract or "")
+                    for r in (literature.papers + extra_refs)
+                    if (r.title or "").strip() and (r.abstract or "").strip()
+                },
                 "diagram_spec": diag_spec,
             },
         )

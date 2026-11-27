@@ -413,13 +413,14 @@ def test_calibrated_two_tier_similarity_classification_and_wording():
     flagged_sentences = {item.sentence: item for item in report.flagged_sentences}
     topic_sentences = {item.sentence: item for item in report.similar_topic_sentences}
 
-    assert report.total_flagged == 2
+    # Only copied has abstract 6-gram support -> High Overlap (TF-IDF alone never flags light_paraphrase)
+    assert report.total_flagged == 1
     assert copied in flagged_sentences
-    assert light_paraphrase in flagged_sentences
     assert all(item.tier == "high_overlap" for item in report.flagged_sentences)
     assert all("topic similarity" in item.reason.lower() for item in report.flagged_sentences)
 
-    assert report.total_similar_topic == 1
+    assert report.total_similar_topic == 2
+    assert light_paraphrase in topic_sentences
     assert heavy_paraphrase in topic_sentences
     assert topic_sentences[heavy_paraphrase].tier == "similar_topic"
     assert "informational only" in topic_sentences[heavy_paraphrase].reason.lower()
@@ -439,3 +440,119 @@ def test_calibrated_two_tier_similarity_classification_and_wording():
         line for line in jsx_text.splitlines() if "dedicated plagiarism checker" not in line
     )
     assert "plagiarism" not in non_disclaimer.lower()
+
+
+def test_title_only_6gram_and_tfidf_alone_never_flag_high_overlap():
+    """6-grams matching only a reference title and high TF-IDF with 0 abstract 6-grams never trigger high_overlap."""
+    ref = PaperReference(
+        ref_number=1,
+        title="Cyber-Resilient Fault Diagnosis Methodology in Inverter-Based Resource-Dominated Microgrids",
+        abstract="Malicious network intrusions threaten secure control stability across localized electrical distribution feeders.",
+        authors=["M. Silva"],
+        year=2024,
+        source_api="openalex",
+    )
+    title_echo = (
+        "Prior literature examined Cyber-Resilient Fault Diagnosis Methodology in Inverter-Based "
+        "Resource-Dominated Microgrids for urban feeders [1]."
+    )
+    high_tfidf_no_6gram = (
+        "Control stability in localized electrical distribution feeders faces growing cyber intrusion risks [1]."
+    )
+    report = asyncio.run(
+        compute_similarity_report(
+            "",
+            [DraftSection(section_name="II. Related Work", content=f"{title_echo} {high_tfidf_no_6gram}", is_placeholder=False)],
+            [ref],
+            allow_embeddings=False,
+        )
+    )
+
+    assert report.total_flagged == 0
+    assert report.flagged_sentences == []
+    # Both sentences have TF-IDF topic match without abstract 6-gram copying -> informational tier at most
+    assert all(item.matched_ngrams == 0 for item in report.similar_topic_sentences)
+
+
+def test_edit_section_preserves_reference_abstracts_for_similarity_recompute(tmp_path):
+    """Editing a section and recomputing similarity via PUT /papers/{id} keeps reference abstracts available."""
+    paper_id = str(uuid.uuid4())
+    out_dir = Path(__file__).resolve().parents[1] / "outputs" / paper_id
+    copied_from_abstract = (
+        "Capacitive soil moisture probes across smallholder agricultural plots reduce irrigation waste "
+        "through seasonal evapotranspiration scheduling and acknowledgment packets [1]."
+    )
+    ref = PaperReference(
+        ref_number=1,
+        title="Completely Unrelated Reference Title Alpha",
+        abstract=(
+            "Capacitive soil moisture probes across smallholder agricultural plots reduce irrigation waste "
+            "through seasonal evapotranspiration scheduling and acknowledgment packets."
+        ),
+        authors=["R. Nair"],
+        year=2023,
+        source_api="openalex",
+    )
+    inp = ResearchPaperInput(
+        title="Grounded Field Irrigation Nodes",
+        problem_statement="Manual irrigation wastes water on smallholder plots.",
+        description="A field telemetry tool using Python.",
+        technologies=["Python"],
+        methodology="Sensors collect data in Fig. 1.",
+    )
+    sections = [
+        DraftSection(section_name="I. Introduction", content="Original clean intro referencing [1].", is_placeholder=False),
+        DraftSection(section_name="III. Methodology", content="Workflow is shown in Fig. 1.", is_placeholder=False),
+        DraftSection(section_name="V. Results and Discussion", content="Metrics remain [TO BE FILLED: accuracy].", is_placeholder=True),
+        DraftSection(section_name="VI. Conclusion", content="Summarizes system.", is_placeholder=False),
+    ]
+    abs_text = " ".join(["summary"] * 165) + " [1]."
+    resp = GeneratedPaperResponse(
+        paper_id=paper_id,
+        title=inp.title,
+        abstract=abs_text,
+        index_terms=["Python"],
+        sections=sections,
+        references=[ref],
+        reviewer_report=ReviewerOutput(passed=True, warnings=[]),
+        storage_mode="temporary",
+    )
+    # Simulate paper_dict['references'] stripped of abstract (e.g. partial payload) while record retains reference_abstracts
+    paper_dump = resp.model_dump()
+    paper_dump["references"][0]["abstract"] = None
+    asyncio.run(
+        paper_store.save_paper_record(
+            paper_id,
+            {
+                "paper_id": paper_id,
+                "title": inp.title,
+                "input_data": inp.model_dump(),
+                "paper": paper_dump,
+                "original_abstract": abs_text,
+                "original_sections": [s.model_dump() for s in sections],
+                "all_references": [r.model_dump() for r in [ref]],
+                "reference_abstracts": {ref.title.lower(): ref.abstract or ""},
+            },
+        )
+    )
+    try:
+        with patch("app.services.paper_store.get_db", return_value=None), \
+             patch("app.services.similarity._is_real_key", return_value=False):
+            client = TestClient(main.app)
+            edited_secs = [s.model_dump() for s in sections]
+            edited_secs[0]["content"] = copied_from_abstract
+            res = client.put(
+                f"/papers/{paper_id}",
+                json={"sections": edited_secs, "edited_sections": ["I. Introduction"]},
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["references"][0]["abstract"] == ref.abstract
+            sim = body["similarity_report"]
+            assert sim["total_flagged"] >= 1
+            assert any(f["matched_ngrams"] >= 3 for f in sim["flagged_sentences"])
+    finally:
+        paper_store.clear_memory_store()
+        if out_dir.exists():
+            shutil.rmtree(out_dir, ignore_errors=True)
+
