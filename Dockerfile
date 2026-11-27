@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     texlive-latex-recommended \
     texlive-latex-extra \
     texlive-publishers \
+    texlive-science \
     texlive-fonts-recommended \
     && rm -rf /var/lib/apt/lists/*
 
