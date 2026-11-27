@@ -18,6 +18,7 @@ from app.agents.grounding import (
     extract_concrete_specifics,
     find_missing_facts,
     is_specific_allowed,
+    mask_math_spans,
     normalize_unicode_text,
     reference_author_surnames,
 )
@@ -115,9 +116,12 @@ class ReviewerAgent(BaseAgent):
         warnings = []
         valid_nums = {p.ref_number for p in literature.papers}
 
-        # Collect all [n] references in body text.
+        # Collect all [n] references in body text (skip display math blocks).
         # Handles: [1]  [1, 2]  [1,2,3]  [1-3]  [1–3] (en-dash)
-        all_text = writer.abstract + " " + " ".join(s.content for s in writer.sections)
+        all_text = mask_math_spans(
+            writer.abstract + " " + " ".join(s.content for s in writer.sections),
+            include_numeric_inline=False,
+        )
         cited_nums: set[int] = set()
 
         for match in re.finditer(r"\[([0-9,\s\-–]+)\]", all_text):
@@ -478,10 +482,45 @@ class ReviewerAgent(BaseAgent):
         for sec_name, text in sections_to_scan:
             sec_lower = sec_name.lower()
             is_edited = sec_lower.strip() in edited_set or self._normalize(sec_name) in edited_set
-            # Strip complete '[TO BE FILLED: ...]' markers prior to sentence splitting so trailing periods
-            # inside brackets never fracture placeholders into raw words during inspection.
-            text_for_split = re.sub(r"\[TO BE FILLED:[^\]]*\]", " placeholder ", text or "", flags=re.IGNORECASE)
-            for sent in _split_sentences(text_for_split):
+            # Check structural lines (headings, table captions, table rows) separately from prose
+            # with allow_title_case=True so Title-Cased headings/headers don't trigger step-8 false positives
+            # while invented tools/metrics/numbers anywhere in headings or tables are still caught.
+            text_for_split = mask_math_spans(text or "", include_numeric_inline=False)
+            text_for_split = re.sub(r"\[TO BE FILLED:[^\]]*\]", " placeholder ", text_for_split, flags=re.IGNORECASE)
+            lines_norm: List[str] = []
+            units_to_scan: List[Tuple[str, bool]] = []
+            for ln in text_for_split.replace("\r\n", "\n").split("\n"):
+                st = ln.strip()
+                if not st or re.match(r"^\|[\s:\-|]+\|$", st):
+                    continue
+                if re.match(r"^#{2,4}\s+", st):
+                    if lines_norm:
+                        for s_p in _split_sentences(" ".join(lines_norm)):
+                            units_to_scan.append((s_p, False))
+                        lines_norm = []
+                    units_to_scan.append((re.sub(r"^#{2,4}\s+", "", st), True))
+                elif st.startswith("|") and st.endswith("|"):
+                    if lines_norm:
+                        for s_p in _split_sentences(" ".join(lines_norm)):
+                            units_to_scan.append((s_p, False))
+                        lines_norm = []
+                    for cell in st[1:-1].split("|"):
+                        c_s = cell.strip()
+                        if c_s:
+                            units_to_scan.append((c_s, True))
+                elif re.match(r"^(?:\*\*)?Table(?:\s+[IVXLCDM\d]+)?\s*[:.\-–]\s*\S", st, re.IGNORECASE):
+                    if lines_norm:
+                        for s_p in _split_sentences(" ".join(lines_norm)):
+                            units_to_scan.append((s_p, False))
+                        lines_norm = []
+                    units_to_scan.append((st, True))
+                else:
+                    lines_norm.append(st)
+            if lines_norm:
+                for s_p in _split_sentences(" ".join(lines_norm)):
+                    units_to_scan.append((s_p, False))
+
+            for sent, title_case_ctx in units_to_scan:
                 if not sent:
                     continue
 
@@ -494,7 +533,7 @@ class ReviewerAgent(BaseAgent):
                     )
 
                 # 1. Primary domain-independent allow-list extraction
-                for item in extract_concrete_specifics(sent_norm_u):
+                for item in extract_concrete_specifics(sent_norm_u, allow_title_case=title_case_ctx):
                     if not is_specific_allowed(
                         item,
                         allowed_norm,

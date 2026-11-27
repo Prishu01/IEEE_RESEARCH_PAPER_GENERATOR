@@ -305,7 +305,8 @@ export async function paraphraseSentence(paperId, sectionName, sentence) {
 
 /**
  * Build the JSON payload from form state.
- * Converts technologies string to array, nullifies empty optional fields.
+ * Converts technologies string to array, structures team authors, normalizes diagram_types,
+ * and nullifies empty optional fields.
  */
 export function buildPayload(form) {
   const technologies = (form.technologies || '')
@@ -313,17 +314,51 @@ export function buildPayload(form) {
     .map(t => t.trim())
     .filter(Boolean);
 
+  const rawAuthors = Array.isArray(form.authors) ? form.authors : [];
+  const cleanedAuthors = rawAuthors
+    .map(a => ({
+      name:        a?.name?.trim() || null,
+      department:  a?.department?.trim() || null,
+      institution: a?.institution?.trim() || null,
+      city:        a?.city?.trim() || null,
+      country:     a?.country?.trim() || null,
+      email:       a?.email?.trim() || null,
+    }))
+    .filter(a => a.name || a.department || a.institution || a.city || a.country || a.email);
+
+  const authorNames = cleanedAuthors.map(a => a.name).filter(Boolean);
+  const authorAffiliations = Array.from(
+    new Set(
+      cleanedAuthors
+        .map(a => [a.department, a.institution, a.city, a.country].filter(Boolean).join(', '))
+        .filter(Boolean),
+    ),
+  );
+
+  const diagramTypes = Array.isArray(form.diagram_types)
+    ? form.diagram_types.filter(Boolean)
+    : (form.diagram_type ? [form.diagram_type] : ['architecture']);
+
+  const domain = form.research_domain?.trim();
+  const baseDesc = (form.description || '').trim();
+  const description = (
+    domain && baseDesc && !baseDesc.toLowerCase().includes(domain.toLowerCase())
+      ? `${baseDesc} (Research domain: ${domain})`
+      : (form.description || '')
+  );
+
   return {
     title:             form.title,
     problem_statement: form.problem_statement,
-    description:       form.description,
+    description,
     technologies,
     methodology:       form.methodology,
     dataset:             form.dataset?.trim() || null,
     results:             form.results?.trim() || null,
     target_venue:        form.target_venue?.trim() || null,
-    author_names:        form.author_names?.trim() || null,
-    affiliation:         form.affiliation?.trim() || null,
+    authors:             cleanedAuthors.length ? cleanedAuthors : null,
+    author_names:        authorNames.length ? authorNames.join(', ') : (form.author_names?.trim() || null),
+    affiliation:         authorAffiliations.length ? authorAffiliations.join('; ') : (form.affiliation?.trim() || null),
     hardware_components: form.hardware_components?.trim() || null,
     key_parameters:      form.key_parameters?.trim() || null,
     num_experiments:     form.num_experiments?.trim() || null,
@@ -331,6 +366,7 @@ export function buildPayload(form) {
     tool_versions:       form.tool_versions?.trim() || null,
     limitations:         form.limitations?.trim() || null,
     future_work:         form.future_work?.trim() || null,
-    diagram_type:        form.diagram_type || 'architecture',
+    diagram_types:       diagramTypes,
+    diagram_type:        diagramTypes[0] || 'architecture',
   };
 }

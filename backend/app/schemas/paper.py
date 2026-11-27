@@ -10,6 +10,30 @@ from pydantic import BaseModel, Field, field_validator
 
 # ── Input ──────────────────────────────────────────────────────────────────────
 
+class AuthorInfo(BaseModel):
+    name: Optional[str] = Field(default=None, description="Full author name")
+    department: Optional[str] = Field(
+        default=None,
+        description="Author department or school, e.g. 'School of Computer Science'",
+    )
+    institution: Optional[str] = Field(
+        default=None,
+        description="University, institute, or organization name",
+    )
+    city: Optional[str] = Field(
+        default=None,
+        description="City of the institution",
+    )
+    country: Optional[str] = Field(
+        default=None,
+        description="Country of the institution",
+    )
+    email: Optional[str] = Field(
+        default=None,
+        description="Author email or ORCID identifier",
+    )
+
+
 class ResearchPaperInput(BaseModel):
     title: str = Field(
         ...,
@@ -57,6 +81,14 @@ class ResearchPaperInput(BaseModel):
         default=None,
         description="Department and institution, e.g. 'Dept. of CS, XYZ University'",
     )
+    authors: Optional[List[AuthorInfo]] = Field(
+        default=None,
+        description="Structured list of authors for IEEE multi-author block",
+    )
+    acknowledgment: Optional[str] = Field(
+        default=None,
+        description="Optional Acknowledgment section text",
+    )
     hardware_components: Optional[str] = Field(
         default=None,
         description="Hardware, boards, sensors, or compute components used",
@@ -89,6 +121,10 @@ class ResearchPaperInput(BaseModel):
         default="architecture",
         description="Preferred diagram style: architecture | flowchart | data_flow | sequence",
     )
+    diagram_types: Optional[List[str]] = Field(
+        default=None,
+        description="List of diagram styles to generate (0-4 of: architecture, flowchart, data_flow, sequence)",
+    )
 
     @field_validator("diagram_type", mode="before")
     @classmethod
@@ -96,6 +132,28 @@ class ResearchPaperInput(BaseModel):
         allowed = {"architecture", "flowchart", "data_flow", "sequence"}
         norm = str(v or "architecture").strip().lower().replace("-", "_").replace(" ", "_")
         return norm if norm in allowed else "architecture"
+
+    @field_validator("diagram_types", mode="before")
+    @classmethod
+    def _normalize_diagram_types(cls, v):
+        if v is None:
+            return None
+        allowed = {"architecture", "flowchart", "data_flow", "sequence"}
+        raw_items = v if isinstance(v, (list, tuple, set)) else [v]
+        cleaned: List[str] = []
+        seen: set[str] = set()
+        for item in raw_items:
+            norm = str(item or "").strip().lower().replace("-", "_").replace(" ", "_")
+            if norm in allowed and norm not in seen:
+                seen.add(norm)
+                cleaned.append(norm)
+        return cleaned
+
+    def resolved_diagram_types(self) -> List[str]:
+        """Return explicit diagram_types selection when provided (including []), else fallback to single diagram_type."""
+        if self.diagram_types is not None:
+            return list(self.diagram_types)
+        return [self.diagram_type] if self.diagram_type else []
 
     @field_validator("num_experiments", mode="before")
     @classmethod
@@ -175,6 +233,7 @@ class FigureItem(BaseModel):
     section_name: str = "III. Methodology"
     figure_number: int = 1
     is_diagram: bool = False
+    span_columns: bool = False
 
 
 # ── Final response ─────────────────────────────────────────────────────────────

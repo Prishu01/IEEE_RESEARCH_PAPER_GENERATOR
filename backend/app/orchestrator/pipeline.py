@@ -130,48 +130,77 @@ async def run_pipeline(
 
         # ── 3b. Diagram ────────────────────────────────────────────────────────
         yield _event(STAGE_DIAGRAM, "started")
+        selected_diagram_types = paper_input.resolved_diagram_types()
+        generated_figures: list[Dict[str, Any]] = []
+        generated_specs: list[Dict[str, Any]] = []
         figure_info: Optional[Dict[str, Any]] = None
         diag_spec: Optional[Dict[str, Any]] = None
-        try:
-            diag_spec = await _timed(
-                diagram_agent.run(paper_input),
-                STAGE_DIAGRAM,
-            )
-            if diag_spec:
-                fig_filename = f"{paper_id}_fig1.png"
-                project_root = Path(__file__).resolve().parents[3]
-                data_fig_dir = project_root / "data" / "figures"
-                data_fig_dir.mkdir(parents=True, exist_ok=True)
-                data_fig_path = data_fig_dir / fig_filename
-
-                rendered_png = render(diag_spec, data_fig_path)
-                if rendered_png and Path(rendered_png).exists():
-                    figure_info = {
-                        "id": diag_spec.get("id", "fig1"),
-                        "caption": diag_spec.get("caption", "System Architecture Overview"),
-                        "image_path": str(data_fig_path),
-                        "url": f"/figures/{fig_filename}",
-                        "section_name": "III. Methodology",
-                        "figure_number": 1,
-                        "is_diagram": True,
-                    }
-                    logger.info(
-                        "Diagram generated and saved to data/figures/%s | caption: %s",
-                        fig_filename,
-                        figure_info["caption"],
+        if not selected_diagram_types:
+            yield _event(STAGE_DIAGRAM, "completed", {"skipped": True, "diagram_count": 0})
+        else:
+            project_root = Path(__file__).resolve().parents[3]
+            data_fig_dir = project_root / "data" / "figures"
+            data_fig_dir.mkdir(parents=True, exist_ok=True)
+            for fig_idx, dtype in enumerate(selected_diagram_types, start=1):
+                try:
+                    spec = await _timed(
+                        diagram_agent.run(paper_input, diagram_type=dtype),
+                        STAGE_DIAGRAM,
                     )
-                else:
-                    logger.warning("Diagram render did not output file: continuing without figure image.")
-            else:
-                logger.warning("Diagram specification generation returned None.")
-        except Exception as exc:
-            logger.warning("Diagram generation failed: %s", exc)
+                    if spec:
+                        fig_filename = f"{paper_id}_fig{fig_idx}.png"
+                        data_fig_path = data_fig_dir / fig_filename
+                        rendered_png = render(spec, data_fig_path)
+                        if rendered_png and Path(rendered_png).exists():
+                            span_cols = False
+                            try:
+                                from PIL import Image as PILImage
+                                with PILImage.open(str(data_fig_path)) as im:
+                                    w_px, h_px = im.size
+                                    if w_px > 0 and h_px > 0 and (w_px / h_px) >= 2.0:
+                                        span_cols = True
+                            except Exception:
+                                pass
+                            fig_entry = {
+                                "id": f"fig{fig_idx}",
+                                "caption": spec.get("caption", "System Architecture Overview"),
+                                "image_path": str(data_fig_path),
+                                "url": f"/figures/{fig_filename}",
+                                "section_name": "III. Methodology",
+                                "figure_number": fig_idx,
+                                "is_diagram": True,
+                                "span_columns": span_cols,
+                            }
+                            generated_figures.append(fig_entry)
+                            generated_specs.append({**spec, "id": f"fig{fig_idx}"})
+                            logger.info(
+                                "Diagram (%s) generated and saved to data/figures/%s | caption: %s",
+                                dtype,
+                                fig_filename,
+                                fig_entry["caption"],
+                            )
+                        else:
+                            logger.warning("Diagram render did not output file for %s: skipping.", dtype)
+                    else:
+                        logger.warning("Diagram specification generation returned None for %s.", dtype)
+                except Exception as exc:
+                    logger.warning("Diagram generation failed for %s: %s", dtype, exc)
 
-        yield _event(STAGE_DIAGRAM, "completed", figure_info or {"skipped": True})
+            figure_info = generated_figures[0] if generated_figures else None
+            diag_spec = generated_specs[0] if generated_specs else None
+            yield _event(
+                STAGE_DIAGRAM,
+                "completed",
+                figure_info if len(generated_figures) == 1 else (
+                    {"diagram_count": len(generated_figures), "figures": generated_figures}
+                    if generated_figures
+                    else {"skipped": True, "diagram_count": 0}
+                ),
+            )
 
         # ── 4. Formatter ──────────────────────────────────────────────────────
         yield _event(STAGE_FORMATTING, "started")
-        figures_list = [FigureItem(**figure_info)] if figure_info else []
+        figures_list = [FigureItem(**fg) for fg in generated_figures]
         file_paths = await _timed(
             formatter.run(
                 paper_id=paper_id,
@@ -182,6 +211,8 @@ async def run_pipeline(
                 affiliation=paper_input.affiliation,
                 figure=figure_info,
                 figures=[fg.model_dump() for fg in figures_list],
+                authors=[a.model_dump() for a in paper_input.authors] if paper_input.authors else None,
+                acknowledgment=paper_input.acknowledgment,
             ),
             STAGE_FORMATTING,
         )

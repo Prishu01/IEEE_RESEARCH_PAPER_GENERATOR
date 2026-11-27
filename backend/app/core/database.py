@@ -6,13 +6,18 @@ Falls back gracefully if MongoDB is not available.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+import re
+from typing import Any, Dict, Optional
 from motor.motor_asyncio import AsyncIOMotorClient
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 _client: Optional[AsyncIOMotorClient] = None
+
+
+def _mask_mongo_uri(uri: str) -> str:
+    return re.sub(r"://[^/@]+@", "://***:***@", uri or "")
 
 
 def get_client() -> Optional[AsyncIOMotorClient]:
@@ -22,10 +27,17 @@ def get_client() -> Optional[AsyncIOMotorClient]:
 async def connect_db() -> None:
     global _client
     try:
-        _client = AsyncIOMotorClient(settings.mongo_uri, serverSelectionTimeoutMS=3000)
+        kwargs: Dict[str, Any] = {"serverSelectionTimeoutMS": 5000}
+        if settings.mongo_uri.startswith("mongodb+srv://"):
+            try:
+                import certifi
+                kwargs["tlsCAFile"] = certifi.where()
+            except ImportError:
+                pass
+        _client = AsyncIOMotorClient(settings.mongo_uri, **kwargs)
         # Verify connection
         await _client.admin.command("ping")
-        logger.info("Connected to MongoDB at %s", settings.mongo_uri)
+        logger.info("Connected to MongoDB at %s", _mask_mongo_uri(settings.mongo_uri))
     except Exception as exc:
         logger.warning("MongoDB not available (%s). History features disabled.", exc)
         _client = None

@@ -53,25 +53,29 @@ _SYSTEM_PROMPT = """
 You are the Writer Agent in a multi-agent IEEE research paper generator.
 
 RULES (strictly enforced):
-1. Draft each requested IEEE body section in formal academic English. Keep sections concise and focused:
-   - Introduction: 100-130 words
-   - Related Work: 100-130 words (cite relevant references)
-   - Methodology: 130-160 words
-   - Implementation: 100-130 words
-   - Results and Discussion: 120-150 words
-   - Conclusion: 80-100 words
-   - Future Work: 60-80 words
+1. Draft each requested IEEE body section in formal academic English matching IEEE conference paper depth:
+   - Introduction: 140-180 words
+   - Related Work: 140-180 words (organized with `### ` subsections if helpful; cite relevant references)
+   - Methodology: 170-220 words (use `### ` subsections, include 1 grounded `$$...$$` equation, cite "Fig. 1", and reference `Table I`)
+   - Implementation: 120-160 words (use `### ` subsections if helpful; stay strictly within Fact Sheet)
+   - Results and Discussion: 130-180 words (use `### ` subsections; summarize results or evaluation plan with a table)
+   - Conclusion: 90-120 words
+   - Future Work: 60-90 words
    (Do NOT write the Abstract here; it will be drafted separately after all body sections finish.)
-2. FACT SHEET BOUNDARY (CRITICAL): Draft strictly from the APPROVED FACT SHEET and the verified CITATION POOL. Every claim in Related Work saying "validated", "demonstrated", or "shown in prior studies" MUST have a matching citation [n] whose title/abstract supports it.
-3. Do NOT invent any citation numbers beyond what is in the pool.
-4. GROUNDING RULE (CRITICAL): Any number, physical/engineering unit, metric (%, MB, ms, FPS, Hz, kW, dB, accuracy, F1, RMSE), hyperparameter (epochs, learning rate, batch size, top-k=N, chunk size/overlap, embedding dimension), named model variant, unlisted library/tool/protocol/dataset, software version, hardware model/version, index type, or study/sample size MUST come explicitly from the APPROVED FACT SHEET (or be backed by [n] on that sentence).
+2. STRUCTURAL FORMATTING (IEEE CONFERENCE STYLE):
+   - Subsections: Divide multi-part sections (such as Related Work, Methodology, Implementation, Results and Discussion) using concise Markdown subheadings `### Subsection Title` separated by blank lines (do NOT prefix A., B. — numbering is added automatically).
+   - Equation: In Methodology, include ONE grounded display equation on its own paragraph delimited by `$$ ... $$` (e.g., weighted scoring, threshold condition, or RMSE/loss formulation strictly grounded in your methodology with NO invented numeric constants), referenced in prose as `(1)`. Always wrap inline mathematical variables and symbols in `$...$` (for example, `$I_t$`, `$\theta$`, `$w_m$`); NEVER use `\\(...\\)` or un-delimited parentheses `(\theta)`. Inside JSON strings, double-escape EVERY LaTeX backslash as `\\\\` (so `\\frac`, `\\theta`, `\\tilde`, `\\cdot` survive JSON parsing).
+   - Table: Include at least ONE compact grounded Markdown pipe table (2-4 columns, 3-5 rows) preceded on the line immediately above by `Table: <Short Descriptive Title>`, e.g. summarizing ONLY Approved Fact Sheet components/parameters in Methodology/Implementation (`Table I`) and/or a `Table: Planned Evaluation Metrics` schema using `[TO BE FILLED: ...]` cells in Results and Discussion when Results are blank. NEVER invent hardware specs or metrics in tables.
+3. FACT SHEET BOUNDARY (CRITICAL): Draft strictly from the APPROVED FACT SHEET and the verified CITATION POOL. Every claim in Related Work saying "validated", "demonstrated", or "shown in prior studies" MUST have a matching citation [n] whose title/abstract supports it.
+4. Do NOT invent any citation numbers beyond what is in the pool.
+5. GROUNDING RULE (CRITICAL): Any number, physical/engineering unit, metric (%, MB, ms, FPS, Hz, kW, dB, accuracy, F1, RMSE), hyperparameter (epochs, learning rate, batch size, top-k=N, chunk size/overlap, embedding dimension), named model variant, unlisted library/tool/protocol/dataset, software version, hardware model/version, index type, or study/sample size MUST come explicitly from the APPROVED FACT SHEET (or be backed by [n] on that sentence).
    - Only use tools/technologies/datasets listed in the APPROVED FACT SHEET.
    - If a specific value is NOT in the Fact Sheet, NEVER invent it — write generic wording or an explicit placeholder such as [TO BE FILLED: parameter], [TO BE FILLED: model name], [TO BE FILLED: dataset], [TO BE FILLED: accuracy], or [TO BE FILLED: epochs].
-5. IMPLEMENTATION SECTION RULE: If the user supplied no implementation details beyond Technologies, keep the Implementation section generic and built ONLY from the Fact Sheet — do NOT invent filenames, endpoints, libraries, version numbers, containerization, or deployment details.
-6. NO INVENTED RESULTS OR COMPARATIVE CLAIMS: NEVER write comparative claims ("outperforms", "state-of-the-art", "competitive accuracy") or outcome claims ("preliminary evaluations demonstrate", "early results suggest", "demonstrates the feasibility", "delivers accurate") unless backed by the user's Results field.
-7. When Results is blank / "Not provided", Conclusion MUST only describe what was built and what will be evaluated, and Results and Discussion MUST use [TO BE FILLED: ...] placeholders (with "is_placeholder": true on Results and Discussion).
-8. A system architecture diagram exists as "Fig. 1: <caption>". You MUST cite it once in the Methodology section as "Fig. 1" (e.g., "The proposed architecture is illustrated in Fig. 1.").
-9. Return ONLY a valid JSON object — no text before or after. Schema:
+6. IMPLEMENTATION SECTION RULE: If the user supplied no implementation details beyond Technologies, keep the Implementation section generic and built ONLY from the Fact Sheet — do NOT invent filenames, endpoints, libraries, version numbers, containerization, or deployment details.
+7. NO INVENTED RESULTS OR COMPARATIVE CLAIMS: NEVER write comparative claims ("outperforms", "state-of-the-art", "competitive accuracy") or outcome claims ("preliminary evaluations demonstrate", "early results suggest", "demonstrates the feasibility", "delivers accurate") unless backed by the user's Results field.
+8. When Results is blank / "Not provided", Conclusion MUST only describe what was built and what will be evaluated, and Results and Discussion MUST explain the planned evaluation protocol cleanly using `### Planned Evaluation Protocol` and a compact `Table: Planned Evaluation Metrics` table with `[TO BE FILLED: ...]` cells (with "is_placeholder": true on Results and Discussion).
+9. A system architecture diagram exists as "Fig. 1: <caption>". You MUST cite it once in the Methodology section as "Fig. 1" (e.g., "The proposed architecture is illustrated in Fig. 1.").
+10. Return ONLY a valid JSON object — no text before or after. Schema:
 {
   "index_terms": ["term1", "term2", "term3", "term4"],
   "sections": [
@@ -478,7 +482,7 @@ class WriterAgent(BaseAgent):
 {done_block}
 === SECTIONS TO DRAFT ===
 {plan_text}
-(Note for Implementation: keep it generic using ONLY the Approved Technologies in the Fact Sheet; do not invent files, libraries, versions, or deployment containers.)
+(Formatting: use `### Subsection Title` subheadings for multi-part sections; in Methodology include 1 grounded `$$...$$` equation referenced as `(1)` and cite `Fig. 1`; include at least 1 compact grounded Markdown pipe table preceded by `Table: <Short Title>` using ONLY Approved Fact Sheet items or `[TO BE FILLED: ...]` placeholders. For Implementation: keep it generic using ONLY Approved Technologies in the Fact Sheet.)
 
 === CITATION POOL ===
 (Cite [n] ONLY when reference [n]'s title/abstract supports the claim in that sentence.)
@@ -488,7 +492,7 @@ class WriterAgent(BaseAgent):
 Fig. 1: Proposed system architecture and workflow for {d.title}
 (If Methodology is in this batch, cite "Fig. 1" once in Methodology.)
 
-Draft these sections strictly from the Approved Fact Sheet and Citation Pool. Return only the JSON object."""
+Draft these sections strictly from the Approved Fact Sheet and Citation Pool. Return only the JSON object (escape LaTeX backslashes as \\\\)."""
 
     def _build_prompt(
         self,
@@ -528,10 +532,11 @@ Draft these sections strictly from the Approved Fact Sheet and Citation Pool. Re
         sys_prompt = (
             "You are drafting one section of an IEEE conference paper using ONLY the Approved Fact Sheet and Citation Pool.\n"
             "STRICT RULES:\n"
-            "1. Output ONLY plain academic prose — NO JSON, NO Markdown headings, NO code fences.\n"
-            "2. Cite references ONLY using bracketed numbers [n] from the Citation Pool.\n"
-            "3. NEVER invent metrics, dataset details, sample sizes, hardware, libraries, or results.\n"
-            "4. Use [TO BE FILLED: ...] markers for missing details instead of inventing values."
+            "1. Output ONLY clean IEEE section body content — NO JSON, NO repeating the main section heading, NO code fences.\n"
+            "2. You may use `### Subsection Title`, `$$...$$` display math (Methodology), and compact `Table: <Title>` Markdown pipe tables built strictly from Fact Sheet items.\n"
+            "3. Cite references ONLY using bracketed numbers [n] from the Citation Pool.\n"
+            "4. NEVER invent metrics, dataset details, sample sizes, hardware, libraries, or results.\n"
+            "5. Use [TO BE FILLED: ...] markers for missing details instead of inventing values."
         )
         if is_abstract:
             task_note = (
@@ -591,11 +596,12 @@ Draft these sections strictly from the Approved Fact Sheet and Citation Pool. Re
 
         if not cleaned or "generation error" in cleaned.lower() or "writer agent output was truncated" in cleaned.lower():
             return ""
-        # Reject truncated/malformed JSON fragments echoed outside {...} wrappers
+        # Reject truncated/malformed JSON fragments echoed outside {...} wrappers (allow LaTeX braces like \frac{1}{N} or x_{i})
+        outside_math = re.sub(r"\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\[A-Za-z]+\{[^}]*\}", "", cleaned)
         if (
-            cleaned.count("{") != cleaned.count("}")
+            outside_math.count("{") != outside_math.count("}")
             or re.search(r'"(?:abstract|sections|section_name|content|is_placeholder)"\s*:', cleaned)
-            or ( "{" in cleaned and re.search(r"\{[a-zA-Z_\"]", cleaned) )
+            or re.search(r'\{\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:', cleaned)
         ):
             return ""
         if len(re.findall(r"[A-Za-z]{2,}", cleaned)) < 4:
@@ -723,29 +729,99 @@ Draft these sections strictly from the Approved Fact Sheet and Citation Pool. Re
             f"after {self.MAX_SECTION_RETRIES} retries. Please click Retry."
         )
 
+    @staticmethod
+    def _restore_latex_controls_in_obj(obj: Any) -> Any:
+        """
+        Restore JSON control escapes (e.g. \\f -> formfeed inside \\frac, \\t -> tab inside \\theta)
+        across strings, fix bare LaTeX macro names inside math spans, and wrap bare parenthesized
+        LaTeX math such as (\\theta) or (w_m, w_t, w_h) cleanly in $...$.
+        """
+        def _fix_math_match(m: re.Match) -> str:
+            s = m.group(0)
+            s = re.sub(r"(?<![\\a-zA-Z{])(cdot|tilde|theta|frac|sum|alpha|beta|gamma|sigma|lambda|mu|rho|tau|hat|bar|sqrt)(?=[{\s_^(]|$)", r"\\\1", s)
+            return s
+
+        def _fix_str(val: str) -> str:
+            # 1. Recover accidental JSON control characters produced when LLM forgot double-backslash
+            # (Note: \f/\b/\t/\r/\n consume the command's initial letter, leaving 'rac', 'heta', 'ilde', etc.)
+            s = re.sub(r"\x0c(?=[a-zA-Z])", r"\\f", val)
+            s = re.sub(r"\x08(?=(?:eta\b|ar\b|ar\{|old|inom|ig))", r"\\b", s)
+            s = re.sub(r"\t(?=(?:heta\b|ilde\b|ilde\{|au\b|imes\b|ext\b|ext\{|op\b|riangle))", r"\\t", s)
+            s = re.sub(r"\r(?=(?:ho\b|ight))", r"\\r", s)
+            s = re.sub(r"\n(?=(?:abla\b|eq\b|ot\b|u\b))", r"\\n", s)
+
+            # 2. Repair missing backslashes inside existing math spans
+            s = re.sub(
+                r"\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\begin\{equation\*?\}[\s\S]*?\\end\{equation\*?\}|(?<!\$)\$(?!\$)[^$\n]{1,120}(?<!\$)\$(?!\$)",
+                _fix_math_match,
+                s,
+            )
+
+            # 3. Convert un-delimited parenthesized LaTeX expressions outside $...$ into $...$
+            math_split = re.split(
+                r"(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\begin\{equation\*?\}[\s\S]*?\\end\{equation\*?\}|(?<!\$)\$(?!\$)[^$\n]{1,120}(?<!\$)\$(?!\$))",
+                s,
+            )
+            for idx in range(0, len(math_split), 2):
+                seg = math_split[idx]
+                if not seg:
+                    continue
+                # Parentheses containing a LaTeX macro like (\theta), (\tilde{m}_t, \tilde{T}_t), (I_t > \theta)
+                seg = re.sub(
+                    r"\(([^()\n]{0,90}\\[a-zA-Z]{2,}[^()\n]{0,90})\)",
+                    lambda m: f"${m.group(1).strip()}$",
+                    seg,
+                )
+                # Parenthesized subscripted variable lists like (w_m, w_t, w_h) or (I_t)
+                seg = re.sub(
+                    r"\(([A-Za-z]_[A-Za-z0-9]+(?:\s*,\s*[A-Za-z]_[A-Za-z0-9]+)*)\)",
+                    lambda m: f"${m.group(1).strip()}$",
+                    seg,
+                )
+                math_split[idx] = seg
+            return "".join(math_split)
+
+        if isinstance(obj, str):
+            return _fix_str(obj)
+        if isinstance(obj, list):
+            return [WriterAgent._restore_latex_controls_in_obj(x) for x in obj]
+        if isinstance(obj, dict):
+            return {k: WriterAgent._restore_latex_controls_in_obj(v) for k, v in obj.items()}
+        return obj
+
     def _parse_json(self, raw: str) -> dict:
         # Strip markdown fences
         cleaned = re.sub(r"```(?:json)?", "", raw or "").strip().rstrip("`").strip()
 
-        # Try clean parse first
-        try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError as exc:
-            self.logger.warning("Writer JSON parse failed (%s) — attempting repair…", exc)
+        def _try_loads(text: str) -> Optional[dict]:
+            for candidate in (text, re.sub(r'(?<!\\)\\(?![\\"/bfnrtu])', r"\\\\", text)):
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, dict):
+                        return self._restore_latex_controls_in_obj(parsed)
+                except json.JSONDecodeError:
+                    continue
+            return None
+
+        # Try clean parse first (with invalid-backslash repair fallback)
+        direct = _try_loads(cleaned)
+        if direct is not None:
+            return direct
+        self.logger.warning("Writer JSON parse failed — attempting slice/repair…")
 
         # Try outermost JSON object slice if prose surrounded it
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start != -1 and end > start:
-            try:
-                return json.loads(cleaned[start : end + 1])
-            except json.JSONDecodeError:
-                pass
+            sliced = _try_loads(cleaned[start : end + 1])
+            if sliced is not None:
+                return sliced
 
         # ── Repair strategy: truncated JSON ──────────────────────────────────
         # The model cut off mid-string. Try to recover what was parsed so far.
         repaired = self._repair_truncated_json(cleaned)
         if repaired:
+            repaired = self._restore_latex_controls_in_obj(repaired)
             self.logger.info("Writer JSON repaired successfully — recovered %d sections.", len(repaired.get("sections", [])))
             return repaired
 
@@ -1137,8 +1213,10 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             sent: str,
             cited_norm: str,
             cited_compact: str,
+            *,
+            allow_title_case: bool = False,
         ) -> str:
-            specifics = extract_concrete_specifics(sent)
+            specifics = extract_concrete_specifics(sent, allow_title_case=allow_title_case)
             if not specifics:
                 return sent
             out_sent = sent
@@ -1162,6 +1240,8 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
             section_role: str,
             eval_note_state: List[bool],
             ph_map: Optional[Dict[str, str]] = None,
+            *,
+            allow_title_case: bool = False,
         ) -> Optional[str]:
             orig_visible = restore_placeholders(orig_sent, ph_map or {})
             cited_norm, cited_compact = build_sentence_citation_allowlist(orig_visible, literature)
@@ -1181,7 +1261,7 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 s = re.sub(pattern, _sub, s, flags=fl)
 
             # 2. Primary domain-independent allow-list replacement (with [n] citation exception)
-            s = _replace_specifics_primary(s, cited_norm, cited_compact)
+            s = _replace_specifics_primary(s, cited_norm, cited_compact, allow_title_case=allow_title_case)
 
             # 3. Backup comparative claim guard when Results is blank (unless cited in Related Work)
             if not has_results:
@@ -1256,18 +1336,205 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
                 self.last_grounding_changes.append((orig_visible, cleaned))
             return cleaned
 
+        def _split_structured_blocks(masked_src: str) -> List[Tuple[str, Any]]:
+            """Split section body into ('heading'|'equation'|'table'|'prose', payload) while keeping structure."""
+            src = masked_src.replace("\r\n", "\n").strip()
+            if not src:
+                return []
+            lines = src.split("\n")
+            blocks: List[Tuple[str, Any]] = []
+            i = 0
+            n = len(lines)
+
+            def _is_table_sep(ln: str) -> bool:
+                return bool(re.match(r"^\s*\|[\s:\-|]+\|\s*$", ln))
+
+            def _is_table_row(ln: str) -> bool:
+                st = ln.strip()
+                return st.startswith("|") and st.endswith("|") and st.count("|") >= 2
+
+            while i < n:
+                raw_ln = lines[i]
+                st = raw_ln.strip()
+                if not st:
+                    i += 1
+                    continue
+
+                # 1. Display equation block ($$...$$, \[...\], \begin{equation}...\end{equation})
+                if st.startswith("$$"):
+                    if len(st) > 2 and st.endswith("$$") and st.count("$$") >= 2:
+                        blocks.append(("equation", st))
+                        i += 1
+                    else:
+                        buf = [raw_ln]
+                        i += 1
+                        while i < n:
+                            buf.append(lines[i])
+                            if "$$" in lines[i]:
+                                i += 1
+                                break
+                            i += 1
+                        blocks.append(("equation", "\n".join(buf).strip()))
+                    continue
+                if st.startswith(r"\["):
+                    if st.endswith(r"\]") and len(st) > 4:
+                        blocks.append(("equation", st))
+                        i += 1
+                    else:
+                        buf = [raw_ln]
+                        i += 1
+                        while i < n:
+                            buf.append(lines[i])
+                            if r"\]" in lines[i]:
+                                i += 1
+                                break
+                            i += 1
+                        blocks.append(("equation", "\n".join(buf).strip()))
+                    continue
+                if st.startswith(r"\begin{equation"):
+                    buf = [raw_ln]
+                    i += 1
+                    while i < n:
+                        buf.append(lines[i])
+                        if r"\end{equation" in lines[i]:
+                            i += 1
+                            break
+                        i += 1
+                    blocks.append(("equation", "\n".join(buf).strip()))
+                    continue
+
+                # 2. Markdown headings (###, ####, ##)
+                if re.match(r"^\s*#{2,4}\s+\S", raw_ln):
+                    blocks.append(("heading", st))
+                    i += 1
+                    continue
+
+                # 3. Markdown pipe table (header row + separator row + >=0 data rows)
+                if _is_table_row(raw_ln) and i + 1 < n and _is_table_sep(lines[i + 1]):
+                    caption_line = None
+                    if (
+                        blocks
+                        and blocks[-1][0] == "prose"
+                        and re.match(
+                            r"^(?:\*\*)?Table(?:\s+[IVXLCDM\d]+)?\s*[:.\-–]\s*\S",
+                            blocks[-1][1].strip(),
+                            re.IGNORECASE,
+                        )
+                    ):
+                        _, caption_line = blocks.pop()
+                    tbl_rows = [st, lines[i + 1].strip()]
+                    i += 2
+                    while i < n and _is_table_row(lines[i]):
+                        tbl_rows.append(lines[i].strip())
+                        i += 1
+                    blocks.append(("table", (caption_line, tbl_rows)))
+                    continue
+
+                # 4. Table caption line standing immediately before a table
+                if re.match(
+                    r"^(?:\*\*)?Table(?:\s+[IVXLCDM\d]+)?\s*[:.\-–]\s*\S",
+                    st,
+                    re.IGNORECASE,
+                ) and i + 1 < n and _is_table_row(lines[i + 1]):
+                    blocks.append(("prose", st))
+                    i += 1
+                    continue
+
+                # 5. Prose paragraph lines until blank line or structural block
+                prose_buf: List[str] = []
+                while i < n:
+                    cur = lines[i]
+                    cst = cur.strip()
+                    if not cst:
+                        i += 1
+                        break
+                    if (
+                        cst.startswith("$$")
+                        or cst.startswith(r"\[")
+                        or cst.startswith(r"\begin{equation")
+                        or re.match(r"^\s*#{2,4}\s+\S", cur)
+                        or (_is_table_row(cur) and i + 1 < n and _is_table_sep(lines[i + 1]))
+                        or (
+                            re.match(r"^(?:\*\*)?Table(?:\s+[IVXLCDM\d]+)?\s*[:.\-–]\s*\S", cst, re.IGNORECASE)
+                            and i + 1 < n
+                            and _is_table_row(lines[i + 1])
+                        )
+                    ):
+                        break
+                    prose_buf.append(cst)
+                    i += 1
+                if prose_buf:
+                    blocks.append(("prose", " ".join(prose_buf)))
+            return blocks
+
+        def _ground_table_cell(cell: str, section_role: str, eval_note_state: List[bool], ph_map: Dict[str, str]) -> str:
+            orig_c = restore_placeholders(cell, ph_map).strip()
+            if not orig_c:
+                return ""
+            rew = _ground_sentence(
+                cell.strip(), section_role, eval_note_state, ph_map=ph_map, allow_title_case=True
+            )
+            if not rew:
+                return "[TO BE FILLED: value]"
+            if orig_c and orig_c[0].islower() and rew[0].isupper():
+                rew = rew[0].lower() + rew[1:]
+            if not orig_c.endswith(".") and rew.endswith("."):
+                rew = rew[:-1]
+            return rew
+
         def _ground_text(text: str, section_role: str = "body") -> str:
             precleaned = sanitize_malformed_placeholders(text)
             masked_text, ph_map = mask_placeholders(precleaned)
             eval_note_state = [False]
-            kept: List[str] = []
-            for orig_sent in _split_sentences(masked_text):
-                if not orig_sent.strip():
-                    continue
-                rewritten = _ground_sentence(orig_sent.strip(), section_role, eval_note_state, ph_map=ph_map)
-                if rewritten:
-                    kept.append(rewritten)
-            return sanitize_malformed_placeholders(_clean_sentence_readability(" ".join(kept)))
+            blocks = _split_structured_blocks(masked_text)
+            rendered_blocks: List[str] = []
+            for kind, payload in blocks:
+                if kind == "heading":
+                    h = sanitize_malformed_placeholders(restore_placeholders(payload, ph_map)).strip()
+                    if h:
+                        rendered_blocks.append(h)
+                elif kind == "equation":
+                    eq = restore_placeholders(payload, ph_map).strip()
+                    if eq:
+                        rendered_blocks.append(eq)
+                elif kind == "table":
+                    cap_line, tbl_rows = payload
+                    cap_out = ""
+                    if cap_line:
+                        g_cap = _ground_sentence(
+                            cap_line.strip(), section_role, eval_note_state, ph_map=ph_map, allow_title_case=True
+                        )
+                        if g_cap:
+                            if not cap_line.strip().endswith(".") and g_cap.endswith("."):
+                                g_cap = g_cap[:-1]
+                            cap_out = g_cap
+                    ground_rows: List[str] = []
+                    for r_idx, row in enumerate(tbl_rows):
+                        if r_idx == 1 and re.match(r"^\s*\|[\s:\-|]+\|\s*$", row):
+                            ground_rows.append(row)
+                            continue
+                        raw_cells = row.strip()[1:-1].split("|")
+                        g_cells = [
+                            _ground_table_cell(c, section_role, eval_note_state, ph_map)
+                            for c in raw_cells
+                        ]
+                        ground_rows.append("| " + " | ".join(g_cells) + " |")
+                    tbl_str = "\n".join(ground_rows)
+                    if cap_out:
+                        tbl_str = f"{cap_out}\n{tbl_str}"
+                    rendered_blocks.append(sanitize_malformed_placeholders(tbl_str))
+                else:
+                    kept: List[str] = []
+                    for orig_sent in _split_sentences(payload):
+                        if not orig_sent.strip():
+                            continue
+                        rewritten = _ground_sentence(orig_sent.strip(), section_role, eval_note_state, ph_map=ph_map)
+                        if rewritten:
+                            kept.append(rewritten)
+                    cleaned_para = sanitize_malformed_placeholders(_clean_sentence_readability(" ".join(kept)))
+                    if cleaned_para:
+                        rendered_blocks.append(cleaned_para)
+            return "\n\n".join(rendered_blocks)
 
         clean_abstract = _ground_text(writer_output.abstract, section_role="abstract")
         if not has_results and "[TO BE FILLED:" not in clean_abstract:
@@ -1371,8 +1638,8 @@ def align_citations_and_references(
             return "[" + ", ".join(str(x) for x in mapped) + "]"
 
         rewritten = _CITATION_EXPR_RE.sub(_repl, text)
-        # Clean extra space left if invalid bracket dropped before punctuation
-        return re.sub(r"\s+([.,;:])", r"\1", rewritten)
+        # Clean extra horizontal space left if invalid bracket dropped before punctuation
+        return re.sub(r"[ \t]+([.,;:])", r"\1", rewritten)
 
     new_abstract = _rewrite_text(writer_output.abstract)
     new_sections = [

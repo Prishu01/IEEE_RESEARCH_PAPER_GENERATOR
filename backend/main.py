@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from app.core.logging_config import setup_logging
 from app.core.database import connect_db, close_db
 from app.api.papers import router as papers_router
+from app.api.auth import router as auth_router
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ app.add_middleware(
 )
 
 # ── API Routes ────────────────────────────────────────────────────────────────
+app.include_router(auth_router)
 app.include_router(papers_router)
 
 

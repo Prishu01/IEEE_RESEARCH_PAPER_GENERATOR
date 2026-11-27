@@ -20,11 +20,15 @@ from typing import Optional, List, Dict, Any, Tuple
 from app.agents.base import BaseAgent
 from app.schemas.paper import WriterOutput, LiteratureOutput, PaperReference, DraftSection
 from app.exporters import (
+    _ROMAN_NUMERALS,
+    _clean_cell_text_for_non_latex,
+    _format_author_display_list,
     _resolve_figures_list,
     export_docx,
     export_latex,
     export_markdown,
     format_ieee_section_heading,
+    parse_structured_section_blocks,
     sanitize_export_text,
     strip_roman_prefix,
 )
@@ -165,6 +169,8 @@ class FormatterAgent(BaseAgent):
         affiliation: Optional[str] = None,
         figure: Optional[Dict[str, Any]] = None,
         figures: Optional[List[Dict[str, Any]]] = None,
+        authors: Optional[List[Any]] = None,
+        acknowledgment: Optional[str] = None,
     ) -> Dict[str, str]:
         """
         Returns dict with keys: docx_path, latex_path, zip_path, pdf_path.
@@ -190,6 +196,8 @@ class FormatterAgent(BaseAgent):
                 references=literature.papers,
                 figure=figure,
                 figures=figures,
+                authors=authors,
+                acknowledgment=acknowledgment,
             )
 
         with self._timed("LaTeX generation"):
@@ -204,6 +212,8 @@ class FormatterAgent(BaseAgent):
                 references=literature.papers,
                 figure=figure,
                 figures=figures,
+                authors=authors,
+                acknowledgment=acknowledgment,
             )
             zip_path = Path(zip_res)
 
@@ -219,6 +229,8 @@ class FormatterAgent(BaseAgent):
                 references=literature.papers,
                 figure=figure,
                 figures=figures,
+                authors=authors,
+                acknowledgment=acknowledgment,
             )
 
         pdf_method = "reportlab"
@@ -250,6 +262,8 @@ class FormatterAgent(BaseAgent):
                         references=literature.papers,
                         figure=figure,
                         figures=figures,
+                        authors=authors,
+                        acknowledgment=acknowledgment,
                     )
                 except Exception as exc:
                     self.logger.warning("PDF generation failed: %s", exc)
@@ -289,13 +303,15 @@ class FormatterAgent(BaseAgent):
         references: List[PaperReference],
         figure: Optional[Dict[str, Any]] = None,
         figures: Optional[List[Dict[str, Any]]] = None,
+        authors: Optional[List[Any]] = None,
+        acknowledgment: Optional[str] = None,
     ) -> None:
         from reportlab.lib.pagesizes import letter
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
         from reportlab.lib.units import inch
-        from reportlab.lib.colors import HexColor
+        from reportlab.lib.colors import HexColor, black
         from reportlab.platypus import (
-            SimpleDocTemplate, Paragraph, Spacer, HRFlowable, Image
+            SimpleDocTemplate, Paragraph, Spacer, HRFlowable, Image, Table, TableStyle
         )
         from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
 
@@ -346,12 +362,30 @@ class FormatterAgent(BaseAgent):
             spaceAfter=4,
             textColor=HexColor("#111111"),
         )
+        style_sub_heading = ParagraphStyle(
+            "IEEESubHeading",
+            parent=styles["Heading3"],
+            fontSize=10,
+            leading=13,
+            spaceBefore=8,
+            spaceAfter=2,
+            textColor=HexColor("#222222"),
+        )
         style_body = ParagraphStyle(
             "IEEEBody",
             parent=styles["Normal"],
             fontSize=10,
             leading=13,
             alignment=TA_JUSTIFY,
+            spaceAfter=6,
+        )
+        style_eq = ParagraphStyle(
+            "IEEEEquation",
+            parent=styles["Normal"],
+            fontSize=10,
+            leading=13,
+            alignment=TA_CENTER,
+            spaceBefore=4,
             spaceAfter=6,
         )
         style_abstract_label = ParagraphStyle(
@@ -394,11 +428,14 @@ class FormatterAgent(BaseAgent):
         def _append_pdf_figure(fg: Dict[str, Any]) -> None:
             img_p = fg["image_path"]
             img = Image(str(img_p))
-            target_w = 3.4 * inch
-            if img.imageWidth > 0:
-                scale = target_w / img.imageWidth
-                img.drawWidth = target_w
-                img.drawHeight = img.imageHeight * scale
+            iw, ih = img.imageWidth, img.imageHeight
+            if iw > 0 and ih > 0:
+                is_wide = bool(fg.get("span_columns")) or (iw / ih) >= 2.0
+                target_w = (6.4 if is_wide else 4.8) * inch
+                max_h = 4.5 * inch
+                scale = min(target_w / iw, max_h / ih)
+                img.drawWidth = iw * scale
+                img.drawHeight = ih * scale
             img.hAlign = "CENTER"
             elements.append(Spacer(1, 6))
             elements.append(img)
@@ -410,12 +447,17 @@ class FormatterAgent(BaseAgent):
         elements.append(Paragraph(self._pdf_escape(title), style_title))
 
         # ── Author + Affiliation ──
-        if author_names:
-            elements.append(Paragraph(self._pdf_escape(author_names), style_author))
-        if affiliation:
-            elements.append(Paragraph(
-                f"<i>{self._pdf_escape(affiliation)}</i>", style_affiliation
+        auth_list = _format_author_display_list(authors, author_names, affiliation)
+        if auth_list:
+            elements.append(Paragraph(self._pdf_escape(", ".join(a["name"] for a in auth_list)), style_author))
+            affs = list(dict.fromkeys(
+                ", ".join(p for p in (a["department"], a["institution"], a["city"], a["country"]) if p)
+                for a in auth_list
+                if any(a[k] for k in ("department", "institution", "city", "country"))
             ))
+            aff_text = "; ".join(affs) or (affiliation or "")
+            if aff_text:
+                elements.append(Paragraph(f"<i>{self._pdf_escape(aff_text)}</i>", style_affiliation))
 
         elements.append(Spacer(1, 8))
         elements.append(HRFlowable(
@@ -441,32 +483,81 @@ class FormatterAgent(BaseAgent):
 
         # ── Body Sections ──
         section_idx = 0
+        eq_counter = 0
+        table_counter = 0
+        sub_letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        inline_ack_parts: List[str] = []
         for sec in sections:
             if sec.section_name.lower() in ("title", "abstract", "index terms", "references"):
+                continue
+            if strip_roman_prefix(sec.section_name).lower() in ("acknowledgment", "acknowledgments"):
+                if sec.content and sec.content.strip():
+                    inline_ack_parts.append(sec.content.strip())
                 continue
             heading_text = format_ieee_section_heading(sec.section_name, section_idx)
             section_idx += 1
             elements.append(Paragraph(
                 f"<b>{self._pdf_escape(heading_text)}</b>", style_section_heading
             ))
-            # Split content into paragraphs
-            for para_text in sec.content.split("\n\n"):
-                para_text = para_text.strip()
-                if para_text:
-                    # Bold inline citation markers [n]
-                    escaped = self._pdf_escape(para_text)
-                    escaped = re.sub(
-                        r"\[(\d+(?:,\s*\d+)*)\]",
-                        r"<b>[\1]</b>",
-                        escaped,
-                    )
-                    elements.append(Paragraph(escaped, style_body))
+            sub_idx = 0
+            subsub_idx = 0
+            for blk in parse_structured_section_blocks(sec.content):
+                btype = blk["type"]
+                if btype == "subsection":
+                    if blk["level"] == 3:
+                        letter = sub_letters[sub_idx % len(sub_letters)]
+                        sub_idx += 1
+                        subsub_idx = 0
+                        lbl = f"{letter}. {blk['title']}"
+                    else:
+                        subsub_idx += 1
+                        lbl = f"{subsub_idx}) {blk['title']}:"
+                    elements.append(Paragraph(f"<i>{self._pdf_escape(lbl)}</i>", style_sub_heading))
+                elif btype == "equation":
+                    eq_counter += 1
+                    elements.append(Paragraph(
+                        self._pdf_escape(f"{blk['math']}    ({eq_counter})"), style_eq
+                    ))
+                elif btype == "table":
+                    table_counter += 1
+                    roman_tbl = _ROMAN_NUMERALS[table_counter - 1] if table_counter - 1 < len(_ROMAN_NUMERALS) else str(table_counter)
+                    elements.append(Paragraph(
+                        f"<b>TABLE {roman_tbl}: {self._pdf_escape(blk['caption'].upper())}</b>", style_caption
+                    ))
+                    headers = blk["headers"]
+                    rows = blk["rows"]
+                    if headers:
+                        tdata = [
+                            [Paragraph(f"<b>{self._pdf_escape(_clean_cell_text_for_non_latex(h))}</b>", style_ref) for h in headers]
+                        ] + [
+                            [Paragraph(self._pdf_escape(_clean_cell_text_for_non_latex(c)), style_ref) for c in row]
+                            for row in rows
+                        ]
+                        t = Table(tdata, hAlign="CENTER")
+                        t.setStyle(TableStyle([
+                            ("LINEABOVE", (0, 0), (-1, 0), 1.0, black),
+                            ("LINEBELOW", (0, 0), (-1, 0), 0.7, black),
+                            ("LINEBELOW", (0, -1), (-1, -1), 1.0, black),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ]))
+                        elements.append(t)
+                        elements.append(Spacer(1, 6))
+                else:
+                    para_text = _clean_cell_text_for_non_latex(blk["text"])
+                    if para_text:
+                        escaped = self._pdf_escape(para_text)
+                        escaped = re.sub(
+                            r"\[(\d+(?:,\s*\d+)*)\]",
+                            r"<b>[\1]</b>",
+                            escaped,
+                        )
+                        elements.append(Paragraph(escaped, style_body))
 
-                    for fg in fig_entries:
-                        n = fg["num"]
-                        if n not in inserted_nums and re.search(rf"(?:Fig\.|Figure)\s*{n}\b", para_text, re.IGNORECASE):
-                            _append_pdf_figure(fg)
-                            inserted_nums.add(n)
+                        for fg in fig_entries:
+                            n = fg["num"]
+                            if n not in inserted_nums and re.search(rf"(?:Fig\.|Figure)\s*{n}\b", para_text, re.IGNORECASE):
+                                _append_pdf_figure(fg)
+                                inserted_nums.add(n)
 
             sec_clean = strip_roman_prefix(sec.section_name).lower()
             for fg in fig_entries:
@@ -483,6 +574,11 @@ class FormatterAgent(BaseAgent):
             if fg["num"] not in inserted_nums:
                 _append_pdf_figure(fg)
                 inserted_nums.add(fg["num"])
+
+        ack_text = (acknowledgment or "").strip() or " ".join(inline_ack_parts).strip()
+        if ack_text:
+            elements.append(Paragraph("<b>ACKNOWLEDGMENT</b>", style_section_heading))
+            elements.append(Paragraph(self._pdf_escape(ack_text), style_body))
 
         # ── References ──
         elements.append(Spacer(1, 10))

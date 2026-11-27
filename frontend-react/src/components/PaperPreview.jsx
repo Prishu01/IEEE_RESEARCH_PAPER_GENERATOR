@@ -16,6 +16,28 @@ function PlaceholderView() {
   );
 }
 
+function renderFormattedSectionBody(content) {
+  const blocks = (content || '').split(/\n{2,}/).map(b => b.trim()).filter(Boolean);
+  return blocks.map((blk, i) => {
+    if (/^#{2,4}\s+/.test(blk)) {
+      return (
+        <div key={i} className="paper-subsection-heading">
+          {blk.replace(/^#{2,4}\s+/, '')}
+        </div>
+      );
+    }
+    if ((blk.startsWith('$$') && blk.endsWith('$$')) || blk.startsWith('\\begin{equation')) {
+      const cleaned = blk.replace(/^\$\$|\$\$$/g, '').trim();
+      return (
+        <div key={i} className="paper-equation-box">
+          {cleaned}
+        </div>
+      );
+    }
+    return <p key={i} className="paper-section-text" style={{ marginBottom: 8 }}>{blk}</p>;
+  });
+}
+
 function PaperDoc({ paper }) {
   const { title, abstract, index_terms, sections, references, reviewer_report, figure, figures } = paper;
   const [hiddenIds, setHiddenIds] = useState({});
@@ -24,8 +46,23 @@ function PaperDoc({ paper }) {
     ? figures
     : (figure && (figure.url || figure.image_path) ? [figure] : []);
 
+  const abstractWords = (abstract || '').trim() ? abstract.trim().split(/\s+/).length : 0;
+  const bodySectionsCount = (sections || []).filter(
+    sec => !['title', 'abstract', 'index terms', 'references'].includes(sec.section_name.toLowerCase())
+  ).length;
+
   return (
-    <div className="paper-doc">
+    <div className="paper-doc paper-sheet">
+      <div className="paper-meta-bar">
+        <span className="paper-meta-chip">{abstractWords}w abstract</span>
+        <span className="paper-meta-chip">{bodySectionsCount} sections</span>
+        <span className="paper-meta-chip">{references?.length || 0} references</span>
+        <span className="paper-meta-chip">{figList.length} figures</span>
+        <span className={`paper-meta-chip${paper.storage_mode === 'mongodb' ? ' mongo' : ''}`}>
+          {paper.storage_mode === 'mongodb' ? 'Saved in MongoDB' : 'Session draft'}
+        </span>
+      </div>
+
       {/* Title block */}
       <div className="paper-doc-title">{title}</div>
       {paper.author_names && (
@@ -134,7 +171,7 @@ function PaperDoc({ paper }) {
                   </span>
                 )}
               </div>
-              <p className="paper-section-text">{sec.content}</p>
+              {renderFormattedSectionBody(sec.content)}
             </div>
           );
         })}

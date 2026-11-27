@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     # App
     app_env: str = Field(default="development", alias="APP_ENV")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    auth_secret_key: str = Field(
+        default="dev-ieee-paper-auth-secret-change-in-prod",
+        alias="AUTH_SECRET_KEY",
+    )
 
     model_config = SettingsConfigDict(
         env_file=str(_ENV_FILE),

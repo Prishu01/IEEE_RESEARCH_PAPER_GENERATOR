@@ -845,17 +845,61 @@ def _contextual_entity_label(text: str, start: int, end: int, default: str) -> s
     return default
 
 
-def _mask_non_specific_spans(text: str) -> str:
-    """Replace placeholders, citations, Fig/Table/Section refs, and MxN dims with equal-length spaces."""
+_DISPLAY_MATH_RE = re.compile(
+    r"\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\begin\{equation\*?\}[\s\S]*?\\end\{equation\*?\}"
+)
+_INLINE_MATH_RE = re.compile(
+    r"(?<!\$)\$(?!\$)([^$\n]{1,80}?)(?<!\$)\$(?!\$)|\\\(([^)\n]{1,80}?)\\\)"
+)
+
+
+def mask_math_spans(text: str, *, include_numeric_inline: bool = False) -> str:
+    """
+    Replace display equations ($$...$$, \\[...\\], \\begin{equation}...\\end{equation})
+    and symbolic inline math ($...$, \\(...\\)) with equal-length spaces so LaTeX math tokens
+    and algebraic variables are not misread as invented prose tools or values.
+    Fabricated inline numeric/percentage metrics (e.g. $98.7%$) remain unmasked
+    unless include_numeric_inline=True.
+    """
+    if not text:
+        return text
     chars = list(text)
+    for m in _DISPLAY_MATH_RE.finditer(text):
+        for idx in range(m.start(), m.end()):
+            chars[idx] = " "
+    for m in _INLINE_MATH_RE.finditer(text):
+        inner = (m.group(1) if m.group(1) is not None else m.group(2) or "").strip()
+        if not inner:
+            continue
+        if not include_numeric_inline:
+            if (
+                not inner
+                or inner[0].isdigit()
+                or "%" in inner
+                or re.search(r"\d+\.\d+|\d{2,}", inner)
+            ):
+                continue
+        for idx in range(m.start(), m.end()):
+            chars[idx] = " "
+    return "".join(chars)
+
+
+def _mask_non_specific_spans(text: str) -> str:
+    """Replace placeholders, citations, Fig/Table/Section/Eq refs, math, and markdown structure with equal-length spaces."""
+    masked_math = mask_math_spans(text, include_numeric_inline=False)
+    chars = list(masked_math)
     mask_patterns = (
         r"\[TO BE FILLED:[^\]]*\]",
         CITATION_EXPR_RE.pattern,
         r"(?:Fig\.|Figure|Figures|Table|Tables|Section|Sections|Eq\.|Equation|Equations|Algorithm|Alg\.|Theorem|Appendix)\s*(?:[IVXLCDM]+|\d+(?:\.\d+)?)\b",
+        r"(?<![A-Za-z0-9.])\(\d{1,3}\)(?!\s*(?:%|MB|GB|KB|ms|Hz|V|A|W|kW|MW))",
         r"\b\d+\s*[x×]\s*\d+(?:\s*[x×]\s*\d+)?\b",
+        r"(?m)^[ \t]*#{2,4}[ \t]+",
+        r"(?m)^[ \t]*\|[\s:\-|]+\|[ \t]*$",
+        r"\|",
     )
     for pat in mask_patterns:
-        for m in re.finditer(pat, text, re.IGNORECASE):
+        for m in re.finditer(pat, masked_math, re.IGNORECASE):
             for idx in range(m.start(), m.end()):
                 chars[idx] = " "
     return "".join(chars)
@@ -871,7 +915,11 @@ def _is_generic_proper_phrase(phrase: str) -> bool:
     )
 
 
-def extract_concrete_specifics(text: str) -> List[SpecificItem]:
+def extract_concrete_specifics(
+    text: str,
+    *,
+    allow_title_case: bool = False,
+) -> List[SpecificItem]:
     """
     Domain-independently extract concrete specifics from `text`:
       - Numbers with or without units (percentages, latencies, sizes, hyperparameters, physical/domain units)
@@ -964,10 +1012,15 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
                 m.end(1),
             ))
 
-    # 4. CamelCase & mixed-case identifiers (e.g. PyMuPDF, FastAPI, MobileNetV3, Simulink, FreeRTOS)
-    for m in re.finditer(r"\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b", masked):
+    # 4. CamelCase & mixed-case identifiers (e.g. PyMuPDF, FastAPI, MobileNetV3, Simulink, FreeRTOS, XGBoost, MLflow)
+    for m in re.finditer(r"\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z]{3,}[A-Za-z0-9]*)\b", masked):
         tok = m.group(1)
-        if tok.lower() in NON_TOOL_CAMELCASE or tok.upper() in _UNIVERSAL_ACRONYMS or is_metric_term(tok):
+        if (
+            tok.lower() in NON_TOOL_CAMELCASE
+            or tok.upper() in _UNIVERSAL_ACRONYMS
+            or (tok.endswith("s") and tok[:-1].isupper())
+            or is_metric_term(tok)
+        ):
             continue
         ph = (
             "a PDF parser" if "pdf" in tok.lower()
@@ -1057,33 +1110,37 @@ def extract_concrete_specifics(text: str) -> List[SpecificItem]:
         ))
 
     # 8. Mid-sentence capitalized proper nouns outside generic academic/math vocabulary
-    sentence_starts: Set[int] = {0}
-    for sm in SENTENCE_SPLIT_RE.finditer(masked):
-        sentence_starts.add(sm.end())
+    if not allow_title_case:
+        sentence_starts: Set[int] = {0}
+        for sm in SENTENCE_SPLIT_RE.finditer(masked):
+            sentence_starts.add(sm.end())
 
-    for m in re.finditer(r"\b([A-Z][a-zA-Z0-9+#._-]{2,})\b", masked):
-        if m.start(1) in sentence_starts:
-            continue
-        tok = m.group(1).strip(".,;:()")
-        if len(tok) < 3:
-            continue
-        if tok.lower() in _GENERIC_PROPER_WORDS or tok.upper() in _UNIVERSAL_ACRONYMS or is_metric_term(tok):
-            continue
-        # Skip single-word all-caps (already scanned in step 6)
-        if tok.isupper():
-            continue
-        # Skip ordinary capitalized words immediately after sentence punctuation fallback
-        prefix = text[:m.start(1)].rstrip()
-        if prefix.endswith((":", ".", "!", "?")):
-            continue
-        _add(SpecificItem(
-            tok,
-            "named_entity",
-            "Unlisted named tool, library, framework, or dataset not in user input",
-            f"[TO BE FILLED: {_contextual_entity_label(text, m.start(1), m.end(1), 'tool name')}]",
-            m.start(1),
-            m.end(1),
-        ))
+        for m in re.finditer(r"\b([A-Z][a-zA-Z0-9+#._-]{2,})\b", masked):
+            if m.start(1) in sentence_starts:
+                continue
+            tok = m.group(1).strip(".,;:()")
+            if len(tok) < 3:
+                continue
+            if tok.lower() in _GENERIC_PROPER_WORDS or tok.upper() in _UNIVERSAL_ACRONYMS or is_metric_term(tok):
+                continue
+            # Skip single-word all-caps (already scanned in step 6)
+            if tok.isupper():
+                continue
+            # Skip single-letter subscripted math variables (e.g. I_t, T_t, H_t, x_i)
+            if re.fullmatch(r"[A-Za-z]_(?:\{?[A-Za-z0-9]+\}?)", tok):
+                continue
+            # Skip ordinary capitalized words immediately after sentence punctuation fallback
+            prefix = text[:m.start(1)].rstrip()
+            if prefix.endswith((":", ".", "!", "?")):
+                continue
+            _add(SpecificItem(
+                tok,
+                "named_entity",
+                "Unlisted named tool, library, framework, or dataset not in user input",
+                f"[TO BE FILLED: {_contextual_entity_label(text, m.start(1), m.end(1), 'tool name')}]",
+                m.start(1),
+                m.end(1),
+            ))
 
     # 9. Standalone ungrounded numbers (mask publication years 1950-2029 only here so
     #    2048-dim / 2000 samples were already captured in step 1!)

@@ -1,0 +1,11 @@
+.venv
+.env
+.git
+.pytest_cache
+frontend-react/node_modules
+frontend-react/dist
+outputs/*
+data/figures/*
+project_report_kit
+__pycache__
+*.pyc

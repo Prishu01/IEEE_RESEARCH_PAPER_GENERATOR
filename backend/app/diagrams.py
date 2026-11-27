@@ -38,10 +38,29 @@ if _LOCAL_DOT_BIN.exists():
 _DATASTORE_HINT_RE = re.compile(r"\b(?:data|dataset|database|store|storage|db|corpus|records|cache|index)\b", re.IGNORECASE)
 
 
+def _wrap_node_label(label: str, max_line_len: int = 18) -> str:
+    """Wrap long node labels onto balanced lines so horizontal diagrams stay legible."""
+    text = re.sub(r"\s+", " ", (label or "").strip())
+    if len(text) <= max_line_len or "\n" in text:
+        return text
+    words = text.split(" ")
+    lines: list[str] = []
+    cur = ""
+    for w in words:
+        if cur and len(cur) + 1 + len(w) > max_line_len:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}".strip()
+    if cur:
+        lines.append(cur)
+    return "\n".join(lines[:3])
+
+
 def render(spec: Dict[str, Any], path: str | Path) -> Optional[str]:
     """
     Renders diagram specification to an IEEE grayscale-friendly 300 DPI PNG
-    using Times-style serif typography at single-column width (3.5 in).
+    using Times-style serif typography scaled cleanly while preserving aspect ratio.
     """
     if not spec or not isinstance(spec, dict):
         logger.warning("Diagram render skipped: empty or invalid spec provided.")
@@ -64,10 +83,12 @@ def render(spec: Dict[str, Any], path: str | Path) -> Optional[str]:
             rankdir=rankdir,
             dpi="300",
             fontname=font,
-            fontsize="10",
-            size="3.5,!",
-            ratio="compress",
-            margin="0.08",
+            fontsize="12",
+            size="7.0,4.5",
+            margin="0.16",
+            pad="0.15",
+            nodesep="0.35",
+            ranksep="0.45",
             bgcolor="white",
         )
 
@@ -79,17 +100,17 @@ def render(spec: Dict[str, Any], path: str | Path) -> Optional[str]:
             color="#222222",
             fontcolor="#111111",
             fontname=font,
-            fontsize="10",
-            margin="0.08,0.04",
-            height="0.3",
+            fontsize="12",
+            margin="0.16,0.09",
+            height="0.48",
         )
 
         edge_attrs = {
             "fontname": font,
-            "fontsize": "9",
+            "fontsize": "10",
             "color": "#333333",
             "fontcolor": "#222222",
-            "arrowsize": "0.7",
+            "arrowsize": "0.8",
         }
         if dtype == "sequence":
             edge_attrs["arrowhead"] = "vee"
@@ -98,13 +119,14 @@ def render(spec: Dict[str, Any], path: str | Path) -> Optional[str]:
         nodes = spec.get("nodes", [])
         for idx, node in enumerate(nodes):
             nid = str(node.get("id"))
-            label = str(node.get("label", nid))
+            raw_label = str(node.get("label", nid))
+            label = _wrap_node_label(raw_label)
             n_attrs: Dict[str, str] = {}
             if dtype == "flowchart":
                 if idx == 0 or idx == len(nodes) - 1:
                     n_attrs["style"] = "rounded,filled"
                     n_attrs["fillcolor"] = "#e8e8e8"
-                elif label.endswith("?"):
+                elif raw_label.endswith("?"):
                     n_attrs["shape"] = "diamond"
                     n_attrs["fillcolor"] = "#f0f0f0"
             elif dtype == "data_flow":

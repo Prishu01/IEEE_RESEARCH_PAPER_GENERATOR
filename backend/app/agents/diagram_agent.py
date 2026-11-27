@@ -249,7 +249,7 @@ def ground_diagram_spec(spec: Dict[str, Any], inp: Any) -> Dict[str, Any]:
     inp_data = _extract_input_fields(inp)
     parts: List[str] = []
     for k, v in inp_data.items():
-        if k in ("demo", "diagram_type"):
+        if k in ("demo", "diagram_type", "diagram_types"):
             continue
         if isinstance(v, list):
             parts.extend(str(x) for x in v if x)
@@ -373,7 +373,7 @@ def _parse_raw_llm_json(raw: str) -> Tuple[Optional[Dict[str, Any]], Optional[st
         return None, f"Failed to parse Diagram JSON: {exc}"
 
 
-def diagram(llm: Any = None, inp: Any = None) -> Any:
+def diagram(llm: Any = None, inp: Any = None, diagram_type: Optional[str] = None) -> Any:
     """
     Sixth Agent: Diagram generator.
     Requirement:
@@ -384,7 +384,7 @@ def diagram(llm: Any = None, inp: Any = None) -> Any:
     Supports both synchronous and asynchronous execution.
     """
     inp_data = _extract_input_fields(inp)
-    dtype = normalize_diagram_type(inp_data.get("diagram_type"))
+    dtype = normalize_diagram_type(diagram_type if diagram_type is not None else inp_data.get("diagram_type"))
 
     # Demo mode handling
     if _is_demo_mode(llm, inp_data):
@@ -463,7 +463,7 @@ def diagram(llm: Any = None, inp: Any = None) -> Any:
 class DiagramAgent(BaseAgent):
     name = "DiagramAgent"
 
-    async def run(self, input_data: Any) -> Optional[Dict[str, Any]]:
+    async def run(self, input_data: Any, diagram_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
         self.log("Designing system architecture diagram...")
         from app.agents.llm_client import chat_complete
 
@@ -476,10 +476,10 @@ class DiagramAgent(BaseAgent):
 
         if not has_key:
             self.log("No LLM API key detected: running Diagram Agent in demo mode.")
-            return diagram(None, input_data)
+            return diagram(None, input_data, diagram_type=diagram_type)
 
         # Call with LLM
-        res = diagram(chat_complete, input_data)
+        res = diagram(chat_complete, input_data, diagram_type=diagram_type)
         if inspect.isawaitable(res):
             spec = await res
         else:

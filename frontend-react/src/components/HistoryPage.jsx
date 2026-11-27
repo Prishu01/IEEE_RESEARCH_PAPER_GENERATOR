@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
-import { Clock, Trash2, AlertCircle, FileText, Code, Download } from 'lucide-react';
+import { Clock, Trash2, AlertCircle, FileText, Code, Download, Search } from 'lucide-react';
 import { fetchHistory, deleteHistoryPaper } from '../services/paperApi';
 
 export default function HistoryPage({ onNewPaper }) {
   const [papers, setPapers] = useState([]);
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [deletingId, setDeletingId] = useState(null);
@@ -44,6 +45,10 @@ export default function HistoryPage({ onNewPaper }) {
     }
   };
 
+  const filteredPapers = papers.filter(p => (
+    !search.trim() || (p.title || '').toLowerCase().includes(search.trim().toLowerCase())
+  ));
+
   return (
     <div className="card">
       <div className="section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16 }}>
@@ -51,7 +56,7 @@ export default function HistoryPage({ onNewPaper }) {
           <div className="section-eyebrow">Archive</div>
           <div className="section-title">Paper History</div>
           <div className="section-desc">
-            Previously generated IEEE drafts stored in MongoDB (optional — shows empty when MongoDB is unavailable).
+            Previously generated IEEE drafts stored in MongoDB (shows empty when MongoDB is unavailable).
           </div>
         </div>
         {onNewPaper && (
@@ -68,78 +73,89 @@ export default function HistoryPage({ onNewPaper }) {
         </div>
       )}
 
+      {!loading && papers.length > 0 && (
+        <div className="history-toolbar">
+          <div className="history-search-wrap">
+            <Search size={15} className="history-search-icon" />
+            <input
+              type="text"
+              className="form-input history-search-input"
+              placeholder="Search saved papers by title…"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
+          </div>
+          <span className="form-hint" style={{ fontWeight: 600 }}>
+            Showing {filteredPapers.length} of {papers.length} paper{papers.length === 1 ? '' : 's'}
+          </span>
+        </div>
+      )}
+
       {loading ? (
         <div style={{ padding: '32px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
           Loading saved papers…
         </div>
-      ) : papers.length === 0 ? (
+      ) : filteredPapers.length === 0 ? (
         <div className="placeholder-page" style={{ padding: '40px 20px' }}>
           <div className="placeholder-page-icon">
             <Clock size={26} />
           </div>
-          <div className="placeholder-page-title">No Saved Papers Yet</div>
+          <div className="placeholder-page-title">
+            {papers.length === 0 ? 'No Saved Papers Yet' : 'No Matching Papers'}
+          </div>
           <div className="placeholder-page-desc">
-            No history records were found. Generate a paper from New Paper (and connect MongoDB if you want persistent history).
+            {papers.length === 0
+              ? 'No history records were found. Generate a paper from New Paper (and connect MongoDB for persistent history).'
+              : 'Try a different search keyword.'}
           </div>
         </div>
       ) : (
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+          <table className="history-table">
             <thead>
-              <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left', color: 'var(--text-muted)' }}>
-                <th style={{ padding: '10px 8px' }}>#</th>
-                <th style={{ padding: '10px 8px' }}>Title</th>
-                <th style={{ padding: '10px 8px' }}>Created</th>
-                <th style={{ padding: '10px 8px' }}>Downloads</th>
-                <th style={{ padding: '10px 8px' }}>Actions</th>
+              <tr>
+                <th>#</th>
+                <th>Title</th>
+                <th>Created</th>
+                <th>Downloads</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {papers.map((p, idx) => {
+              {filteredPapers.map((p, idx) => {
                 const created = p.created_at ? new Date(p.created_at).toLocaleString() : '—';
                 const docxUrl = p.paper?.docx_url || `/papers/download/${p.paper_id}/docx`;
                 const latexUrl = p.paper?.latex_url || `/papers/download/${p.paper_id}/latex`;
                 const pdfUrl = p.paper?.pdf_url || `/papers/download/${p.paper_id}/pdf`;
 
                 return (
-                  <tr key={p.paper_id} style={{ borderBottom: '1px solid var(--border)' }}>
-                    <td style={{ padding: '12px 8px', color: 'var(--text-muted)' }}>{idx + 1}</td>
-                    <td style={{ padding: '12px 8px', fontWeight: 600, color: 'var(--text)' }}>
+                  <tr key={p.paper_id}>
+                    <td style={{ color: 'var(--text-muted)' }}>{idx + 1}</td>
+                    <td style={{ fontWeight: 600, color: 'var(--text)' }}>
                       {p.title || 'Untitled Paper'}
                     </td>
-                    <td style={{ padding: '12px 8px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                    <td style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
                       {created}
                     </td>
-                    <td style={{ padding: '12px 8px' }}>
+                    <td>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <a href={docxUrl} download className="btn-secondary-inline" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 10px', border: '1px solid var(--border)', borderRadius: 6, textDecoration: 'none', color: 'var(--text)', fontSize: '0.78rem' }}>
+                        <a href={docxUrl} download className="history-dl-btn">
                           <FileText size={13} /> DOCX
                         </a>
-                        <a href={latexUrl} download className="btn-secondary-inline" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 10px', border: '1px solid var(--border)', borderRadius: 6, textDecoration: 'none', color: 'var(--text)', fontSize: '0.78rem' }}>
+                        <a href={latexUrl} download className="history-dl-btn">
                           <Code size={13} /> LaTeX
                         </a>
-                        <a href={pdfUrl} download className="btn-secondary-inline" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 10px', border: '1px solid var(--border)', borderRadius: 6, textDecoration: 'none', color: 'var(--text)', fontSize: '0.78rem' }}>
+                        <a href={pdfUrl} download className="history-dl-btn">
                           <Download size={13} /> PDF
                         </a>
                       </div>
                     </td>
-                    <td style={{ padding: '12px 8px' }}>
+                    <td>
                       <button
                         type="button"
                         disabled={deletingId === p.paper_id}
                         onClick={() => handleDelete(p.paper_id)}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          padding: '5px 10px',
-                          fontSize: '0.78rem',
-                          color: '#dc2626',
-                          background: '#fef2f2',
-                          border: '1px solid #fca5a5',
-                          borderRadius: 6,
-                          cursor: 'pointer',
-                        }}
+                        className="btn btn-danger btn-sm"
                       >
                         <Trash2 size={13} /> Delete
                       </button>

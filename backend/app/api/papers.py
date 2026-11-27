@@ -192,6 +192,8 @@ async def _rebuild_exports_and_review(
         affiliation=inp_raw.get("affiliation") if isinstance(inp_raw, dict) else None,
         figure=primary_fig,
         figures=figures_raw,
+        authors=inp_raw.get("authors") if isinstance(inp_raw, dict) else None,
+        acknowledgment=inp_raw.get("acknowledgment") if isinstance(inp_raw, dict) else None,
     )
 
     edited_names = {s.section_name for s in writer_out.sections if s.user_edited}
