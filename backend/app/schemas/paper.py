@@ -235,6 +235,7 @@ class GeneratedPaperResponse(BaseModel):
     diagram_spec: Optional[dict] = None
     storage_mode: str = "temporary"
     pdf_method: str = "reportlab"
+    pdf_fallback_reason: Optional[str] = None
     original_abstract: Optional[str] = None
     original_sections: Optional[List[DraftSection]] = None
 

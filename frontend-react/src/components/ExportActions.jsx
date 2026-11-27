@@ -49,7 +49,8 @@ const EXPORT_BUTTONS = [
 
 export default function ExportActions({ paper }) {
   return (
-    <div className="export-grid">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="export-grid">
       {EXPORT_BUTTONS.map(btn => {
         const Icon = btn.icon;
         const url = btn.urlKey && paper?.[btn.urlKey]
@@ -101,6 +102,23 @@ export default function ExportActions({ paper }) {
           </div>
         );
       })}
+      </div>
+      {paper && paper.pdf_method !== 'pdflatex' && paper.pdf_fallback_reason && (
+        <div
+          role="status"
+          style={{
+            padding: '8px 12px',
+            borderRadius: 'var(--radius)',
+            background: '#FEF3C7',
+            border: '1px solid #FCD34D',
+            color: '#92400E',
+            fontSize: '0.82rem',
+            lineHeight: 1.45,
+          }}
+        >
+          LaTeX compilation (pdflatex) failed ({paper.pdf_fallback_reason}); using the ReportLab fallback PDF instead.
+        </div>
+      )}
     </div>
   );
 }

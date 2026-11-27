@@ -224,6 +224,7 @@ async def _rebuild_exports_and_review(
     )
     paper_dict["similarity_report"] = sim_report.model_dump()
     paper_dict["pdf_method"] = file_paths.get("pdf_method", paper_dict.get("pdf_method", "reportlab"))
+    paper_dict["pdf_fallback_reason"] = file_paths.get("pdf_fallback_reason")
     paper_dict["docx_url"] = f"/papers/download/{paper_id}/docx"
     paper_dict["latex_url"] = f"/papers/download/{paper_id}/latex"
     paper_dict["pdf_url"] = f"/papers/download/{paper_id}/pdf"

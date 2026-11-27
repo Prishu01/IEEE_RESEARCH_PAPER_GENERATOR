@@ -65,34 +65,51 @@ def find_pdflatex() -> Tuple[Optional[str], Optional[str]]:
     return pdflatex_bin, bibtex_bin
 
 
-def _compile_pdf_with_pdflatex(tex_path: Path, pdf_path: Path) -> bool:
+def _extract_latex_error(stdout: str, stderr: str, rc: int) -> str:
+    """Extract a concise user-facing reason when pdflatex compilation fails."""
+    for line in (stdout or "").splitlines():
+        s = line.strip()
+        if s.startswith("!"):
+            return re.sub(r"\s+", " ", s)[:200]
+    err_lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip()]
+    if err_lines:
+        return re.sub(r"\s+", " ", err_lines[-1])[:200]
+    return f"pdflatex exited with status {rc}"
+
+
+def _compile_pdf_with_pdflatex_detailed(tex_path: Path, pdf_path: Path) -> Tuple[bool, Optional[str]]:
     """
     Compile LaTeX source + BibTeX into PDF via pdflatex -> bibtex -> pdflatex x2.
-    Returns True only when pdflatex produces a non-empty PDF; otherwise False.
+    Returns (True, None) when pdflatex produces a non-empty PDF; otherwise (False, reason_or_none).
+    reason_or_none is None only when pdflatex is not installed on the system.
     """
     pdflatex_bin, bibtex_bin = find_pdflatex()
     if not pdflatex_bin:
-        return False
+        return False, None
 
     work_dir = tex_path.parent
     stem = tex_path.stem
     flags = ["-interaction=nonstopmode", "-halt-on-error", tex_path.name]
+    if "miktex" in pdflatex_bin.lower():
+        flags.insert(0, "--enable-installer")
     try:
         r1 = subprocess.run(
             [pdflatex_bin, *flags],
             cwd=str(work_dir),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
         )
         if r1.returncode != 0:
-            return False
+            return False, _extract_latex_error(r1.stdout, r1.stderr, r1.returncode)
 
         aux_path = work_dir / f"{stem}.aux"
         if bibtex_bin and aux_path.exists() and "\\citation" in aux_path.read_text(encoding="utf-8", errors="ignore"):
             subprocess.run(
                 [bibtex_bin, stem],
                 cwd=str(work_dir),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -101,26 +118,35 @@ def _compile_pdf_with_pdflatex(tex_path: Path, pdf_path: Path) -> bool:
         r2 = subprocess.run(
             [pdflatex_bin, *flags],
             cwd=str(work_dir),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
         )
         if r2.returncode != 0:
-            return False
+            return False, _extract_latex_error(r2.stdout, r2.stderr, r2.returncode)
 
         r3 = subprocess.run(
             [pdflatex_bin, *flags],
             cwd=str(work_dir),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
         )
         if r3.returncode != 0:
-            return False
+            return False, _extract_latex_error(r3.stdout, r3.stderr, r3.returncode)
 
-        return pdf_path.exists() and pdf_path.stat().st_size > 0
-    except (subprocess.SubprocessError, OSError):
-        return False
+        if pdf_path.exists() and pdf_path.stat().st_size > 0:
+            return True, None
+        return False, "pdflatex completed without producing a PDF file"
+    except (subprocess.SubprocessError, OSError) as exc:
+        return False, f"pdflatex error: {type(exc).__name__}"
+
+
+def _compile_pdf_with_pdflatex(tex_path: Path, pdf_path: Path) -> bool:
+    ok, _ = _compile_pdf_with_pdflatex_detailed(tex_path, pdf_path)
+    return ok
 
 # Output directory (relative to repo root at runtime)
 _OUTPUT_DIR = Path(__file__).resolve().parents[3] / "outputs"
@@ -196,17 +222,22 @@ class FormatterAgent(BaseAgent):
             )
 
         pdf_method = "reportlab"
+        pdf_fallback_reason: Optional[str] = None
         with self._timed("PDF generation"):
             compiled = False
             try:
-                compiled = _compile_pdf_with_pdflatex(latex_path, pdf_path)
+                compiled, pdf_fallback_reason = _compile_pdf_with_pdflatex_detailed(latex_path, pdf_path)
             except Exception as exc:
                 self.logger.warning("pdflatex compile attempt failed: %s", exc)
                 compiled = False
+                pdf_fallback_reason = f"pdflatex error: {type(exc).__name__}"
 
             if compiled:
                 pdf_method = "pdflatex"
+                pdf_fallback_reason = None
             else:
+                if pdf_fallback_reason:
+                    self.logger.warning("Falling back to ReportLab PDF: %s", pdf_fallback_reason)
                 try:
                     self._write_pdf(
                         path=pdf_path,
@@ -231,6 +262,7 @@ class FormatterAgent(BaseAgent):
             "pdf_path":  str(pdf_path),
             "markdown_path": str(md_path),
             "pdf_method": pdf_method,
+            "pdf_fallback_reason": pdf_fallback_reason,
         }
 
     def _format_ieee_ref(self, ref: PaperReference) -> str:

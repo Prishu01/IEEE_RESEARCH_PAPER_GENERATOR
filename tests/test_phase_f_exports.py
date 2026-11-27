@@ -287,3 +287,57 @@ def test_markdown_download_endpoint_and_pdflatex_paths(tmp_path):
         finally:
             if real_out.exists():
                 shutil.rmtree(real_out, ignore_errors=True)
+
+
+def test_pdflatex_failure_falls_back_to_reportlab_with_reason():
+    """When pdflatex fails with a LaTeX error, FormatterAgent falls back to ReportLab and exposes pdf_fallback_reason."""
+    fail_pid = str(uuid.uuid4())
+    fail_out = Path(__file__).resolve().parents[1] / "outputs" / fail_pid
+    draft = WriterOutput(
+        abstract=" ".join(["word"] * 100) + ". Uses [1].",
+        index_terms=["Testing"],
+        sections=[
+            DraftSection(section_name="I. Introduction", content="Uses [1].", is_placeholder=False),
+            DraftSection(section_name="V. Conclusion", content="Concludes.", is_placeholder=False),
+        ],
+    )
+    lit = LiteratureOutput(
+        papers=[PaperReference(ref_number=1, title="Ref One", authors=["A. Author"], year=2024, source_api="arxiv")],
+        query_used=[],
+    )
+
+    def failing_subprocess_run(cmd, cwd=None, **kwargs):
+        return type(
+            "Proc",
+            (),
+            {"returncode": 1, "stdout": "! LaTeX Error: File 'missing_pkg.sty' not found.\n", "stderr": ""},
+        )()
+
+    try:
+        with patch("app.agents.formatter_agent.find_pdflatex", return_value=("C:/TeX/pdflatex.exe", "C:/TeX/bibtex.exe")), \
+             patch("app.agents.formatter_agent.subprocess.run", side_effect=failing_subprocess_run):
+            res = asyncio.run(
+                FormatterAgent().run(
+                    paper_id=fail_pid,
+                    title="Fallback Notice Test",
+                    writer_output=draft,
+                    literature=lit,
+                )
+            )
+        assert res["pdf_method"] == "reportlab"
+        assert res["pdf_fallback_reason"] and "missing_pkg.sty" in res["pdf_fallback_reason"]
+        assert Path(res["pdf_path"]).exists()
+        assert Path(res["pdf_path"]).read_bytes().startswith(b"%PDF")
+
+        jsx_text = (
+            Path(__file__).resolve().parents[1]
+            / "frontend-react"
+            / "src"
+            / "components"
+            / "ExportActions.jsx"
+        ).read_text(encoding="utf-8")
+        assert "pdf_fallback_reason" in jsx_text
+        assert "ReportLab fallback PDF" in jsx_text
+    finally:
+        if fail_out.exists():
+            shutil.rmtree(fail_out, ignore_errors=True)

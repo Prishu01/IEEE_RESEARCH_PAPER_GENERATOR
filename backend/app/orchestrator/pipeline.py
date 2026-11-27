@@ -234,6 +234,7 @@ async def run_pipeline(
             figures=figures_list,
             diagram_spec=diag_spec,
             pdf_method=file_paths.get("pdf_method", "reportlab"),
+            pdf_fallback_reason=file_paths.get("pdf_fallback_reason"),
             original_abstract=draft.abstract,
             original_sections=[s.model_copy(deep=True) for s in draft.sections],
         )
