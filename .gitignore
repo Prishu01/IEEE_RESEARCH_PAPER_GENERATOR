@@ -31,3 +31,9 @@ node_modules/
 # OS
 .DS_Store
 Thumbs.db
+
+# Generated eval / audit results
+*_results.json
+*_audit.json
+calibration_scores.json
+live_eval_*.json
