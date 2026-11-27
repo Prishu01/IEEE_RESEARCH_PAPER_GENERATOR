@@ -301,7 +301,7 @@ async def _groq_complete(
     effective_tokens = _cap_max_tokens(used_model, max_tokens)
     logger.debug("Groq call: model=%s, max_tokens=%d, prompt_len=%d", used_model, effective_tokens, len(user_prompt))
 
-    async def _post(tokens: int, use_json: bool) -> dict:
+    async def _post(tokens: int, use_json: bool, use_reasoning_effort: bool = True) -> dict:
         payload = {
             "model": used_model,
             "messages": [
@@ -313,6 +313,8 @@ async def _groq_complete(
         }
         if use_json:
             payload["response_format"] = {"type": "json_object"}
+        if use_reasoning_effort and "gpt-oss" in used_model.lower():
+            payload["reasoning_effort"] = "low"
         async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -322,7 +324,14 @@ async def _groq_complete(
                 },
                 json=payload,
             )
-            resp.raise_for_status()
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                err_txt = ((getattr(exc.response, "text", "") or "") + " " + str(exc)).lower()
+                if use_reasoning_effort and "reasoning_effort" in payload and "reasoning_effort" in err_txt:
+                    logger.warning("Groq rejected reasoning_effort; retrying without it.")
+                    return await _post(tokens, use_json, False)
+                raise
             return resp.json()
 
     try:

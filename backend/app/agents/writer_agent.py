@@ -661,7 +661,7 @@ Draft these sections strictly from the Approved Fact Sheet and Citation Pool. Re
                     system_prompt=sys_prompt,
                     user_prompt=user_prompt,
                     temperature=0.3,
-                    max_tokens=1024,
+                    max_tokens=2048,
                     json_mode=False,
                 )
             except Exception as exc:

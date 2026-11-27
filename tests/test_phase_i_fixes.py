@@ -594,5 +594,62 @@ def test_commit4_reviewer_groups_placeholder_warnings_keeping_errors_separate():
     assert not any("contains a placeholder" in w.message for w in rev.warnings)
 
 
+def test_groq_gpt_oss_sets_low_reasoning_effort_and_abstract_uses_2048_tokens():
+    """Groq sends reasoning_effort='low' for gpt-oss models, omits for llama models, and Abstract uses max_tokens >= 2048."""
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    ok_resp = httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}, request=req)
+
+    seen_payloads = []
+
+    class InspectClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            seen_payloads.append(dict(json))
+            return ok_resp
+
+    with patch("app.agents.llm_client.settings.groq_api_key", "gsk_dummy_key_for_test"), \
+         patch("httpx.AsyncClient", InspectClient):
+        asyncio.run(llm_client._groq_complete("sys", "usr", "openai/gpt-oss-20b", 0.3, 2048))
+        asyncio.run(llm_client._groq_complete("sys", "usr", "llama-3.3-70b-versatile", 0.3, 2048))
+
+    assert seen_payloads[0].get("reasoning_effort") == "low"
+    assert "reasoning_effort" not in seen_payloads[1]
+
+    inp, plan, lit = _sample_input_plan_lit()
+    body_json = json.dumps({
+        "index_terms": ["IoT"],
+        "sections": [
+            {"section_name": "I. Introduction", "content": "Uses Arduino [1].", "is_placeholder": False},
+            {"section_name": "II. Related Work", "content": "Surveyed [1].", "is_placeholder": False},
+            {"section_name": "III. Methodology", "content": "Flow shown in Fig. 1.", "is_placeholder": False},
+            {"section_name": "V. Results and Discussion", "content": "Metrics remain [TO BE FILLED: accuracy].", "is_placeholder": True},
+            {"section_name": "VI. Conclusion", "content": "Concludes cleanly.", "is_placeholder": False},
+        ],
+    })
+    good_abs = " ".join(["irrigation"] * 175) + " [TO BE FILLED: evaluation metrics] [1]."
+    observed_abs_max_tokens = []
+    seq = [body_json, good_abs]
+
+    async def capture_chat(**kwargs):
+        if kwargs.get("json_mode") is False:
+            observed_abs_max_tokens.append(kwargs.get("max_tokens"))
+        return seq.pop(0)
+
+    with patch("app.agents.writer_agent.chat_complete", side_effect=capture_chat):
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    assert 150 <= len(out.abstract.split()) <= 250
+    assert observed_abs_max_tokens and observed_abs_max_tokens[0] >= 2048
+
+
+
 
 
