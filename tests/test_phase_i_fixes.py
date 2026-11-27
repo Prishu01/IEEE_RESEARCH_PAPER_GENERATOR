@@ -402,3 +402,157 @@ def test_commit1_sparse_abstract_170_220_words_grounded_no_invented_numbers():
     assert leaks == [], f"Unexpected ungrounded specifics in sparse Abstract: {leaks}"
 
 
+def test_commit3_truncated_finish_reason_length_triggers_retry():
+    """finish_reason='length' raises TruncatedResponseError and WriterAgent retries missing sections cleanly."""
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    trunc_resp = httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "message": {
+                        "content": (
+                            '{"index_terms":["IoT"],"sections":['
+                            '{"section_name":"I. Introduction","content":"Truncated valid intro [1].","is_placeholder":false},'
+                            '{"section_name":"II. Related Work","content":"cut off mid json'
+                        )
+                    },
+                    "finish_reason": "length",
+                }
+            ]
+        },
+        request=req,
+    )
+
+    class TruncClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return trunc_resp
+
+    with patch("app.agents.llm_client.settings.groq_api_key", "gsk_dummy_key_for_test"), \
+         patch("httpx.AsyncClient", TruncClient):
+        try:
+            asyncio.run(llm_client.chat_complete("sys", "usr", raise_on_truncation=True))
+            assert False, "Expected TruncatedResponseError when finish_reason == 'length'"
+        except llm_client.TruncatedResponseError as exc:
+            assert exc.finish_reason == "length"
+            assert "Truncated valid intro" in exc.partial_content
+
+    inp, plan, lit = _sample_input_plan_lit()
+    good_abs = " ".join(["irrigation"] * 175) + " [TO BE FILLED: evaluation metrics] [1]."
+    call_seq = [
+        llm_client.TruncatedResponseError(
+            "length",
+            partial_content='{"sections":[{"section_name":"I. Introduction","content":"Automated telemetry uses Arduino [1].","is_placeholder":false},{"section_name":"II. Related Work","content":"broken',
+            finish_reason="length",
+        ),
+        "Prior field telemetry nodes used Arduino [1].",
+        "Sensors report readings cleanly in Fig. 1.",
+        "Results remain [TO BE FILLED: evaluation metrics].",
+        "Concludes the grounded Arduino telemetry design.",
+        good_abs,
+    ]
+
+    async def fake_chat(**kwargs):
+        item = call_seq.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    with patch("app.agents.writer_agent.chat_complete", side_effect=fake_chat):
+        out = asyncio.run(WriterAgent().run(inp, plan, lit))
+
+    assert len(out.sections) >= 5
+    assert 150 <= len(out.abstract.split()) <= 250
+
+
+def test_commit3_groq_413_and_400_fallback_to_gemini_logs_reason(caplog):
+    """Groq 400 falls back to Gemini and logs status+providers; 413->400 inside _groq_complete retries without json_mode."""
+    import logging
+
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp_413 = httpx.Response(413, text="Payload Too Large", request=req)
+    resp_400 = httpx.Response(400, json={"error": {"message": "response_format invalid"}}, request=req)
+    resp_200 = httpx.Response(200, json={"choices": [{"message": {"content": '{"ok":true}'}}]}, request=req)
+
+    calls = []
+
+    class SequenceClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            calls.append((json["max_tokens"], "response_format" in json))
+            if len(calls) == 1:
+                raise httpx.HTTPStatusError("413", request=req, response=resp_413)
+            if len(calls) == 2:
+                raise httpx.HTTPStatusError("400", request=req, response=resp_400)
+            return resp_200
+
+    with patch("app.agents.llm_client.settings.groq_api_key", "gsk_dummy_key_for_test"), \
+         patch("httpx.AsyncClient", SequenceClient):
+        inner = asyncio.run(llm_client._groq_complete("sys", "usr", None, 0.3, 8192, json_mode=True))
+
+    assert inner == '{"ok":true}'
+    assert calls == [(8192, True), (4096, True), (4096, False)]
+
+    # End-to-end chat_complete fallback from Groq 400 -> Gemini with structured log
+    async def fail_groq(*a, **kw):
+        raise httpx.HTTPStatusError("400 Bad Request", request=req, response=resp_400)
+
+    async def ok_gemini(*a, **kw):
+        return "Served from Gemini"
+
+    with caplog.at_level(logging.WARNING), \
+         patch("app.agents.llm_client.settings.groq_api_key", "gsk_dummy_key_for_test"), \
+         patch("app.agents.llm_client.settings.gemini_api_key", "AIzaTestKey123456789"), \
+         patch("app.agents.llm_client.settings.openai_api_key", ""), \
+         patch("app.agents.llm_client._groq_complete", side_effect=fail_groq), \
+         patch("app.agents.llm_client._gemini_complete", side_effect=ok_gemini):
+        res = asyncio.run(llm_client.chat_complete("sys", "usr"))
+
+    assert res == "Served from Gemini"
+    assert llm_client.get_last_served_provider() == "Gemini"
+    assert "Backend fallback: Groq -> Gemini (status=400" in caplog.text
+
+
+def test_commit3_writer_prompt_token_reduction():
+    """Batched prompt formatting caps refs at 8 and abstract snippets at 80 chars, shrinking prompt size."""
+    inp, plan, _ = _sample_input_plan_lit()
+    many_refs = LiteratureOutput(
+        papers=[
+            PaperReference(
+                ref_number=i,
+                title=f"Long Academic Reference Title {i} Describing Telemetry Systems in Precision Agriculture",
+                abstract="word " * 40,
+                authors=["A. Author"],
+                year=2024,
+                source_api="openalex",
+            )
+            for i in range(1, 13)
+        ],
+        query_used=["iot"],
+    )
+    compact_pool = WriterAgent._format_pool_text(many_refs)
+    assert "[8]" in compact_pool
+    assert "[9]" not in compact_pool
+
+    batch_prompt = WriterAgent()._build_batch_prompt(inp, plan.sections[:3], many_refs)
+    assert len(batch_prompt) < 3500
+
+
+

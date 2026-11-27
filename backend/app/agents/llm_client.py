@@ -12,6 +12,7 @@ Set the matching key in .env to switch backends automatically.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import logging
 import re
 from typing import Optional
@@ -22,6 +23,31 @@ logger = logging.getLogger(__name__)
 
 # Valid real-key prefixes (not placeholder values)
 _PLACEHOLDER_PATTERNS = re.compile(r"^(your[-_]|sk-your|AIzaSyYOUR|gsk_your)", re.IGNORECASE)
+_GROQ_MAX_TOKENS_CAP = 4096
+
+_LAST_SERVED_PROVIDER: ContextVar[Optional[str]] = ContextVar("_last_served_provider", default=None)
+_LAST_SERVED_STATE: dict[str, Optional[str]] = {"provider": None}
+
+
+class TruncatedResponseError(RuntimeError):
+    """Raised when an LLM stops early with finish_reason='length' / 'MAX_TOKENS'."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        partial_content: str = "",
+        finish_reason: str = "length",
+    ) -> None:
+        super().__init__(message)
+        self.partial_content = partial_content
+        self.finish_reason = finish_reason
+
+
+def get_last_served_provider() -> Optional[str]:
+    """Return the provider name ('Groq', 'Gemini', or 'OpenAI') that served the latest call."""
+    return _LAST_SERVED_PROVIDER.get() or _LAST_SERVED_STATE.get("provider")
+
 
 def _is_real_key(key: str) -> bool:
     return bool(key) and not _PLACEHOLDER_PATTERNS.match(key)
@@ -36,11 +62,12 @@ async def chat_complete(
     temperature: float = 0.3,
     max_tokens: int = 4096,
     json_mode: bool = False,
+    raise_on_truncation: bool = False,
 ) -> str:
     """
     Single-turn chat completion.
     Priority: Groq → Gemini → OpenAI (first key set wins), falling back to the
-    next configured backend if a backend times out or returns 429/5xx.
+    next configured backend on timeouts or 400/413/429/5xx provider errors.
     Retries up to 3 times on rate-limit (429) errors with exponential backoff.
     """
     import httpx
@@ -65,23 +92,48 @@ async def chat_complete(
     for idx, (backend_name, fn) in enumerate(backends):
         logger.debug("Using backend: %s", backend_name)
         used_model = model if idx == 0 else None
+        req_max_tokens = min(max_tokens, _GROQ_MAX_TOKENS_CAP) if backend_name == "Groq" else max_tokens
         try:
-            return await _with_retry(
-                fn, system_prompt, user_prompt, used_model, temperature, max_tokens, json_mode
+            content = await _with_retry(
+                fn,
+                system_prompt,
+                user_prompt,
+                used_model,
+                temperature,
+                req_max_tokens,
+                json_mode,
+                raise_on_truncation=raise_on_truncation,
             )
+            _LAST_SERVED_PROVIDER.set(backend_name)
+            _LAST_SERVED_STATE["provider"] = backend_name
+            logger.info("LLM served by %s", backend_name)
+            return content
+        except TruncatedResponseError:
+            raise
         except Exception as exc:
+            status_code = (
+                exc.response.status_code
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None
+                else (getattr(exc, "code", None) or getattr(exc, "status_code", None))
+            )
             is_retryable_fallback = (
                 isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError, TimeoutError))
-                or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (413, 429, 502, 503, 504))
+                or (
+                    isinstance(exc, httpx.HTTPStatusError)
+                    and exc.response is not None
+                    and exc.response.status_code in (400, 413, 429, 502, 503, 504)
+                )
+                or (status_code in (400, 403, 404, 413, 429, 500, 502, 503, 504))
+                or (backend_name == "Gemini")
             )
             if is_retryable_fallback and idx < len(backends) - 1:
                 next_name = backends[idx + 1][0]
                 logger.warning(
-                    "%s failed (%s: %s); falling back to %s.",
+                    "Backend fallback: %s -> %s (status=%s, error=%s)",
                     backend_name,
-                    type(exc).__name__,
-                    str(exc) or "no error detail",
                     next_name,
+                    status_code or type(exc).__name__,
+                    str(exc) or type(exc).__name__,
                 )
                 continue
             raise
@@ -89,12 +141,20 @@ async def chat_complete(
     raise RuntimeError("All configured LLM backends failed")
 
 
-async def _with_retry(fn, *args, retries: int = 3, base_delay: float = 5.0):
+async def _with_retry(
+    fn,
+    *args,
+    retries: int = 3,
+    base_delay: float = 5.0,
+    raise_on_truncation: bool = False,
+):
     """Call fn(*args). On 429, back off and retry up to `retries` times."""
     import httpx
     last_exc: Exception = RuntimeError("No attempts made")
     for attempt in range(1, retries + 1):
         try:
+            if raise_on_truncation:
+                return await fn(*args, raise_on_truncation=True)
             return await fn(*args)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 429 and attempt < retries:
@@ -104,7 +164,7 @@ async def _with_retry(fn, *args, retries: int = 3, base_delay: float = 5.0):
                 last_exc = exc
             else:
                 raise
-        except Exception as exc:
+        except Exception:
             raise
     raise last_exc
 
@@ -155,6 +215,7 @@ async def _gemini_complete(
     temperature: float,
     max_tokens: int,
     json_mode: bool = False,
+    raise_on_truncation: bool = False,
 ) -> str:
     from google import genai
     from google.genai import types
@@ -204,6 +265,15 @@ async def _gemini_complete(
             content += getattr(part, "text", "")
 
     logger.debug("Gemini response: ~%d chars", len(content))
+    if raise_on_truncation:
+        cand0 = (getattr(response, "candidates", None) or [None])[0]
+        fr = str(getattr(cand0, "finish_reason", "") or "").upper()
+        if "MAX_TOKENS" in fr:
+            raise TruncatedResponseError(
+                f"Gemini response truncated (finish_reason={fr})",
+                partial_content=content,
+                finish_reason="length",
+            )
     return content
 
 
@@ -218,6 +288,7 @@ async def _groq_complete(
     temperature: float,
     max_tokens: int,
     json_mode: bool = False,
+    raise_on_truncation: bool = False,
 ) -> str:
     """Groq OpenAI-compatible API via httpx."""
     import httpx
@@ -259,15 +330,37 @@ async def _groq_complete(
     except httpx.HTTPStatusError as exc:
         if json_mode and _is_json_mode_error(exc):
             logger.warning("Groq rejected json_mode (%s); retrying without response_format.", exc)
-            data = await _post(effective_tokens, False)
+            try:
+                data = await _post(effective_tokens, False)
+            except httpx.HTTPStatusError as exc2:
+                if effective_tokens > 4096 and (_is_max_tokens_error(exc2) or exc2.response.status_code == 413):
+                    logger.warning("Groq rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc2)
+                    data = await _post(4096, False)
+                else:
+                    raise
         elif effective_tokens > 4096 and (_is_max_tokens_error(exc) or exc.response.status_code == 413):
             logger.warning("Groq rejected max_tokens=%d (%s); falling back to 4096.", effective_tokens, exc)
-            data = await _post(4096, json_mode)
+            try:
+                data = await _post(4096, json_mode)
+            except httpx.HTTPStatusError as exc2:
+                if json_mode and _is_json_mode_error(exc2):
+                    logger.warning("Groq rejected json_mode after 4096 fallback (%s); retrying without response_format.", exc2)
+                    data = await _post(4096, False)
+                else:
+                    raise
         else:
             raise
 
-    content = data["choices"][0]["message"]["content"] or ""
-    logger.debug("Groq response: ~%d chars", len(content))
+    choice0 = (data.get("choices") or [{}])[0]
+    content = (choice0.get("message") or {}).get("content") or ""
+    finish_reason = str(choice0.get("finish_reason") or "").lower()
+    logger.debug("Groq response: ~%d chars (finish_reason=%s)", len(content), finish_reason or "stop")
+    if raise_on_truncation and finish_reason == "length":
+        raise TruncatedResponseError(
+            f"Groq response truncated (finish_reason={finish_reason})",
+            partial_content=content,
+            finish_reason=finish_reason,
+        )
     return content
 
 
@@ -280,6 +373,7 @@ async def _openai_complete(
     temperature: float,
     max_tokens: int,
     json_mode: bool = False,
+    raise_on_truncation: bool = False,
 ) -> str:
     """OpenAI chat completions via httpx."""
     import httpx
@@ -324,6 +418,14 @@ async def _openai_complete(
         else:
             raise
 
-    content = data["choices"][0]["message"]["content"] or ""
-    logger.debug("OpenAI response: ~%d chars", len(content))
+    choice0 = (data.get("choices") or [{}])[0]
+    content = (choice0.get("message") or {}).get("content") or ""
+    finish_reason = str(choice0.get("finish_reason") or "").lower()
+    logger.debug("OpenAI response: ~%d chars (finish_reason=%s)", len(content), finish_reason or "stop")
+    if raise_on_truncation and finish_reason == "length":
+        raise TruncatedResponseError(
+            f"OpenAI response truncated (finish_reason={finish_reason})",
+            partial_content=content,
+            finish_reason=finish_reason,
+        )
     return content

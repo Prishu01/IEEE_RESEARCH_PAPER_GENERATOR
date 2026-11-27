@@ -39,7 +39,7 @@ from app.agents.grounding import (
     sentence_has_uncited_rw_claim as _sentence_has_uncited_rw_claim,
     split_sentences as _split_sentences,
 )
-from app.agents.llm_client import chat_complete
+from app.agents.llm_client import TruncatedResponseError, chat_complete
 from app.schemas.paper import (
     ResearchPaperInput,
     PlannerOutput,
@@ -113,31 +113,88 @@ class WriterAgent(BaseAgent):
             f"with {len(literature.papers)} references…"
         )
 
-        user_prompt = self._build_prompt(input_data, plan, literature)
-        with self._timed("LLM drafting"):
-            raw = await chat_complete(
-                system_prompt=_SYSTEM_PROMPT,
-                user_prompt=user_prompt,
-                temperature=0.4,
-                max_tokens=8192,  # extra headroom prevents mid-JSON truncation (falls back to 4096 if rejected)
-                json_mode=True,
-            )
-
-        data = self._parse_json(raw)
-        self.initial_json_parse_failed = bool(data.pop("_parse_failed", False))
-        sections = [
-            DraftSection(**s)
-            for s in data.get("sections", [])
-            if s.get("section_name")
-            and _norm_section_key(s.get("section_name", "")) != "generation error"
+        body_plan = [
+            s for s in plan.sections
+            if _norm_section_key(s.section_name) not in _META_SECTION_NAMES
+        ] or list(plan.sections)
+        batch_size = 3
+        section_batches = [
+            body_plan[i : i + batch_size]
+            for i in range(0, len(body_plan), batch_size)
         ]
 
-        # ── Step A: Batch follow-up JSON pass only when partial JSON succeeded ─
+        sections: List[DraftSection] = []
+        index_terms = list(plan.index_terms or [])
+        truncated_batch = False
+
+        for batch_idx, batch_plan in enumerate(section_batches):
+            pending_in_batch = [
+                ps for ps in batch_plan
+                if not any(
+                    _norm_section_key(ps.section_name) in _norm_section_key(es.section_name)
+                    or _norm_section_key(es.section_name) in _norm_section_key(ps.section_name)
+                    for es in sections
+                    if es.content and es.content.strip()
+                )
+            ]
+            if not pending_in_batch:
+                continue
+
+            self._check_writer_budget(writer_start)
+            batch_prompt = self._build_batch_prompt(input_data, pending_in_batch, literature, sections)
+            try:
+                with self._timed(f"LLM drafting batch {batch_idx + 1}/{len(section_batches)}"):
+                    raw = await chat_complete(
+                        system_prompt=_SYSTEM_PROMPT,
+                        user_prompt=batch_prompt,
+                        temperature=0.4,
+                        max_tokens=4096,
+                        json_mode=True,
+                        raise_on_truncation=True,
+                    )
+                parse_source = raw
+            except TruncatedResponseError as exc:
+                self.logger.warning(
+                    "Writer batch %d/%d truncated (finish_reason=%s); salvaging complete sections and switching to retry recovery.",
+                    batch_idx + 1,
+                    len(section_batches),
+                    exc.finish_reason,
+                )
+                parse_source = exc.partial_content or ""
+                truncated_batch = True
+                if batch_idx == 0:
+                    self.initial_json_parse_failed = True
+
+            data = self._parse_json(parse_source)
+            parse_failed = bool(data.pop("_parse_failed", False))
+            if parse_failed and batch_idx == 0:
+                self.initial_json_parse_failed = True
+
+            if data.get("index_terms") and batch_idx == 0:
+                index_terms = list(data["index_terms"])
+
+            batch_secs = [
+                DraftSection(**s)
+                for s in data.get("sections", [])
+                if s.get("section_name")
+                and _norm_section_key(s.get("section_name", "")) != "generation error"
+                and (s.get("content") or "").strip()
+            ]
+            added = self._merge_recovered_sections(sections, batch_secs)
+            if batch_idx > 0 and added > 0:
+                self.log(f"Recovered {added} missing section(s) via follow-up pass.")
+
+            if truncated_batch or parse_failed:
+                break
+            if not self._find_missing_planned_sections(sections, plan):
+                break
+
+        # ── Step A: Batch follow-up JSON pass if partial JSON succeeded ───────
         missing_planned = self._find_missing_planned_sections(sections, plan)
-        if missing_planned and sections:
+        if missing_planned and sections and not self.initial_json_parse_failed:
             self._check_writer_budget(writer_start)
             self.log(
-                f"Detected {len(missing_planned)} missing section(s) after initial draft "
+                f"Detected {len(missing_planned)} missing section(s) after batched draft "
                 f"({', '.join(s.section_name for s in missing_planned)}); running follow-up pass…"
             )
             followup_prompt = self._build_followup_prompt(
@@ -226,7 +283,7 @@ class WriterAgent(BaseAgent):
         body_output = WriterOutput(
             sections=body_sections,
             abstract="",
-            index_terms=data.get("index_terms") or plan.index_terms,
+            index_terms=index_terms,
         )
         body_output = self._sanitize_citations(body_output, valid_nums)
         body_output = self._enforce_grounding(body_output, input_data, literature=literature)
@@ -271,7 +328,7 @@ class WriterAgent(BaseAgent):
         Returns (new_abstract, None) if section_name == 'Abstract', else (None, DraftSection).
         """
         fact_sheet_text = format_fact_sheet_for_prompt(extract_fact_sheet(input_data))
-        pool_text = self._format_pool_text(literature)
+        pool_text = self._format_pool_text(literature, max_refs=6, max_abstract_chars=80)
         outline = ", ".join(s.section_name for s in existing_sections) or "Standard IEEE sections"
         is_abstract = _norm_section_key(section_name) == "abstract"
 
@@ -394,27 +451,31 @@ class WriterAgent(BaseAgent):
 
     # ── helpers ───────────────────────────────────────────────────────────────
 
-    def _build_prompt(
+    def _build_batch_prompt(
         self,
         d: ResearchPaperInput,
-        plan: PlannerOutput,
+        target_sections: List[Any],
         lit: LiteratureOutput,
+        existing: Optional[List[DraftSection]] = None,
     ) -> str:
         fact_sheet = extract_fact_sheet(d)
         fact_sheet_text = format_fact_sheet_for_prompt(fact_sheet)
 
-        # Citation pool — include title + topic/abstract snippet for accurate topical matching
-        pool_text = self._format_pool_text(lit)
+        pool_text = self._format_pool_text(lit, max_refs=8, max_abstract_chars=80)
 
-        # Section plan — section name + placeholder flag only (skip verbose guidance)
         plan_lines = []
-        for s in plan.sections:
-            flag = " [PLACEHOLDER]" if s.placeholder else ""
+        for s in target_sections:
+            flag = " [PLACEHOLDER]" if getattr(s, "placeholder", False) else ""
             plan_lines.append(f"  - {s.section_name}{flag}")
         plan_text = "\n".join(plan_lines)
 
-        return f"""{fact_sheet_text}
+        done_block = ""
+        if existing:
+            done_names = ", ".join(s.section_name for s in existing)
+            done_block = f"\nAlready drafted sections: {done_names}\n"
 
+        return f"""{fact_sheet_text}
+{done_block}
 === SECTIONS TO DRAFT ===
 {plan_text}
 (Note for Implementation: keep it generic using ONLY the Approved Technologies in the Fact Sheet; do not invent files, libraries, versions, or deployment containers.)
@@ -425,9 +486,17 @@ class WriterAgent(BaseAgent):
 
 === FIGURE AVAILABLE ===
 Fig. 1: Proposed system architecture and workflow for {d.title}
-(You MUST cite "Fig. 1" once in Methodology.)
+(If Methodology is in this batch, cite "Fig. 1" once in Methodology.)
 
-Draft all sections now strictly from the Approved Fact Sheet and Citation Pool. Return only the JSON object."""
+Draft these sections strictly from the Approved Fact Sheet and Citation Pool. Return only the JSON object."""
+
+    def _build_prompt(
+        self,
+        d: ResearchPaperInput,
+        plan: PlannerOutput,
+        lit: LiteratureOutput,
+    ) -> str:
+        return self._build_batch_prompt(d, plan.sections, lit)
 
     def _check_writer_budget(self, writer_start: float) -> None:
         if (time.monotonic() - writer_start) >= self.MAX_WRITER_TOTAL_SECONDS:
@@ -452,7 +521,7 @@ Draft all sections now strictly from the Approved Fact Sheet and Citation Pool. 
         rejecting malformed/unmatched payloads so callers retry cleanly.
         """
         fact_sheet_text = format_fact_sheet_for_prompt(extract_fact_sheet(input_data))
-        pool_text = self._format_pool_text(literature)
+        pool_text = self._format_pool_text(literature, max_refs=6, max_abstract_chars=80)
         outline = ", ".join(s.section_name for s in existing_sections) or "Standard IEEE sections"
         has_results = bool(input_data.results and input_data.results.strip())
 
@@ -549,7 +618,7 @@ Draft all sections now strictly from the Approved Fact Sheet and Citation Pool. 
         loudly if still outside 150–250 words.
         """
         fact_sheet_text = format_fact_sheet_for_prompt(extract_fact_sheet(input_data))
-        pool_text = self._format_pool_text(literature)
+        pool_text = self._format_pool_text(literature, max_refs=6, max_abstract_chars=80)
         section_summaries = "\n".join(
             f"- {sec.section_name}: {sec.content[:220].strip()}"
             for sec in body_sections
@@ -829,16 +898,21 @@ Return ONLY valid JSON: {{"sections": [{{"section_name": "<name>", "content": "<
     # ── Citation pool formatting & alignment ──────────────────────────────────
 
     @staticmethod
-    def _format_pool_text(lit: LiteratureOutput) -> str:
+    def _format_pool_text(
+        lit: LiteratureOutput,
+        *,
+        max_refs: int = 8,
+        max_abstract_chars: int = 80,
+    ) -> str:
         if not lit.papers:
             return "  (No papers retrieved)"
         pool_lines = []
-        for p in lit.papers:
+        for p in lit.papers[:max_refs]:
             first_author = p.authors[0] if p.authors else "Unknown"
             year = p.year or "n.d."
-            line = f"  [{p.ref_number}] {first_author}, \"{p.title[:90]}\", {year}."
+            line = f"  [{p.ref_number}] {first_author}, \"{p.title[:80]}\", {year}."
             if p.abstract:
-                line += f" Topic: {p.abstract[:160]}"
+                line += f" Topic: {p.abstract[:max_abstract_chars]}"
             pool_lines.append(line)
         return "\n".join(pool_lines)
 
