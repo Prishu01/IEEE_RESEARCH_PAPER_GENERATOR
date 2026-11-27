@@ -166,7 +166,7 @@ async def run_one(domain_name: str, run_index: int, timeout_sec: int = 300) -> D
     finally:
         PlannerAgent.run = orig_plan_run  # type: ignore[method-assign]
         WriterAgent.run = orig_writer_run  # type: ignore[method-assign]
-        DiagramAgent.run = orig_diag  # type: ignore[method-assign]
+        DiagramAgent.run = orig_diag_run  # type: ignore[method-assign]
 
     total_s = round(time.perf_counter() - t0, 2)
     if err_msg or not done_payload:
