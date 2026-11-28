@@ -108,9 +108,80 @@ async def get_history(limit: int = 20, skip: int = 0):
 # NOTE: These routes MUST come before /{paper_id} to avoid the wildcard
 # capturing "download" as a paper_id.
 
+async def _ensure_export_file(paper_id: str, expected_path: Path) -> None:
+    """
+    On ephemeral cloud hosts (e.g., Render free tier), /app/outputs may be wiped
+    on spin-down or redeploy while MongoDB retains the paper record.
+    Rebuild the export bundle from MongoDB / memory store when missing on disk.
+    """
+    if expected_path.exists():
+        return
+
+    record = await get_paper_record(paper_id)
+    if not record:
+        return
+
+    paper_dict = record.get("paper") if isinstance(record.get("paper"), dict) else record
+    if not isinstance(paper_dict, dict) or not paper_dict.get("sections"):
+        return
+
+    raw_sections = paper_dict.get("sections") or []
+    sections = [s if isinstance(s, DraftSection) else DraftSection(**s) for s in raw_sections]
+    writer_out = WriterOutput(
+        abstract=paper_dict.get("abstract", ""),
+        index_terms=paper_dict.get("index_terms", []),
+        sections=sections,
+    )
+    raw_refs = paper_dict.get("references") or []
+    refs = [
+        r if isinstance(r, PaperReference) else PaperReference(**{"source_api": "saved", **r})
+        for r in raw_refs
+    ]
+    literature = LiteratureOutput(papers=refs, query_used=[])
+
+    raw_figs = paper_dict.get("figures") or (
+        [paper_dict["figure"]] if paper_dict.get("figure") else []
+    )
+    valid_figs: List[Dict[str, Any]] = []
+    for fg in raw_figs:
+        if not isinstance(fg, dict):
+            continue
+        img_p = fg.get("image_path")
+        if img_p and Path(img_p).is_file():
+            valid_figs.append(fg)
+        elif fg.get("is_diagram") and isinstance(fg.get("diagram_spec"), dict):
+            try:
+                spec = fg["diagram_spec"]
+                d_type = normalize_diagram_type(spec.get("diagram_type") or fg.get("diagram_type"))
+                res = render_diagram(spec, paper_id=f"{paper_id}_{fg.get('id', 'fig')}", diagram_type=d_type)
+                fg_copy = dict(fg)
+                fg_copy["image_path"] = res["image_path"]
+                valid_figs.append(fg_copy)
+            except Exception:
+                continue
+
+    inp_raw = record.get("input_data") if isinstance(record.get("input_data"), dict) else {}
+    primary_fig = valid_figs[0] if valid_figs else None
+    authors_raw = paper_dict.get("authors") or inp_raw.get("authors")
+
+    await FormatterAgent().run(
+        paper_id=paper_id,
+        title=paper_dict.get("title", "Research Paper"),
+        writer_output=writer_out,
+        literature=literature,
+        author_names=inp_raw.get("author_names") or paper_dict.get("author_names"),
+        affiliation=inp_raw.get("affiliation") or paper_dict.get("affiliation"),
+        figure=primary_fig,
+        figures=valid_figs,
+        authors=authors_raw,
+        acknowledgment=inp_raw.get("acknowledgment"),
+    )
+
+
 @router.get("/download/{paper_id}/docx")
-def download_docx(paper_id: str):
+async def download_docx(paper_id: str):
     path = _OUTPUT_DIR / paper_id / f"{paper_id}.docx"
+    await _ensure_export_file(paper_id, path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="DOCX file not found")
     return FileResponse(
@@ -121,15 +192,17 @@ def download_docx(paper_id: str):
 
 
 @router.get("/download/{paper_id}/latex")
-def download_latex(paper_id: str):
+async def download_latex(paper_id: str):
     zip_path = _OUTPUT_DIR / paper_id / f"{paper_id}.zip"
+    path = _OUTPUT_DIR / paper_id / f"{paper_id}.tex"
+    if not zip_path.exists() and not path.exists():
+        await _ensure_export_file(paper_id, zip_path)
     if zip_path.exists():
         return FileResponse(
             path=str(zip_path),
             media_type="application/zip",
             filename=f"paper_{paper_id[:8]}_latex.zip",
         )
-    path = _OUTPUT_DIR / paper_id / f"{paper_id}.tex"
     if not path.exists():
         raise HTTPException(status_code=404, detail="LaTeX file not found")
     return FileResponse(
@@ -140,8 +213,9 @@ def download_latex(paper_id: str):
 
 
 @router.get("/download/{paper_id}/pdf")
-def download_pdf(paper_id: str):
+async def download_pdf(paper_id: str):
     path = _OUTPUT_DIR / paper_id / f"{paper_id}.pdf"
+    await _ensure_export_file(paper_id, path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="PDF file not found")
     return FileResponse(
@@ -152,8 +226,9 @@ def download_pdf(paper_id: str):
 
 
 @router.get("/download/{paper_id}/markdown")
-def download_markdown(paper_id: str):
+async def download_markdown(paper_id: str):
     path = _OUTPUT_DIR / paper_id / f"{paper_id}.md"
+    await _ensure_export_file(paper_id, path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Markdown file not found")
     return FileResponse(
