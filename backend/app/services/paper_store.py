@@ -136,3 +136,33 @@ async def delete_paper_record_from_store(paper_id: str) -> bool:
         except Exception as exc:
             logger.warning("MongoDB delete failed: %s", exc)
     return deleted
+
+
+def list_memory_papers_for_user(
+    user_id: str,
+    limit: int = 20,
+    skip: int = 0,
+) -> list[Dict[str, Any]]:
+    """Return strictly user-scoped paper summaries from in-memory fallback store."""
+    if not user_id:
+        return []
+    _evict_expired_and_cap()
+    matched = []
+    for paper_id, (_exp, rec) in _MEMORY_STORE.items():
+        if rec.get("user_id") != user_id:
+            continue
+        paper_obj = rec.get("paper") if isinstance(rec.get("paper"), dict) else {}
+        matched.append(
+            {
+                "paper_id": paper_id,
+                "title": rec.get("title") or paper_obj.get("title") or "Untitled Paper",
+                "created_at": rec.get("created_at", ""),
+                "paper": {
+                    "docx_url": paper_obj.get("docx_url", f"/papers/download/{paper_id}/docx"),
+                    "latex_url": paper_obj.get("latex_url", f"/papers/download/{paper_id}/latex"),
+                    "pdf_url": paper_obj.get("pdf_url", f"/papers/download/{paper_id}/pdf"),
+                },
+            }
+        )
+    matched.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+    return matched[skip : skip + limit]

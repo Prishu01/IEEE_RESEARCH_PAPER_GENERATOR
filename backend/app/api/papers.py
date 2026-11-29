@@ -16,10 +16,12 @@ import os
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+
+from app.api.auth import resolve_caller_identity
 
 from app.agents.diagram_agent import normalize_diagram_type, validate_diagram_spec
 from app.agents.formatter_agent import FormatterAgent
@@ -58,10 +60,34 @@ router = APIRouter(prefix="/papers", tags=["Research Papers"])
 _OUTPUT_DIR = Path(__file__).resolve().parents[3] / "outputs"
 
 
+def _enforce_paper_ownership(record: Dict[str, Any], owner_id: Optional[str]) -> None:
+    """Enforce strict per-user / per-guest-session paper ownership."""
+    rec_owner = record.get("user_id")
+    if rec_owner:
+        if not owner_id:
+            raise HTTPException(status_code=401, detail="Authentication required to access this paper.")
+        if owner_id != rec_owner:
+            raise HTTPException(status_code=403, detail="You do not have permission to access this paper.")
+    elif owner_id is not None:
+        raise HTTPException(status_code=403, detail="You do not have permission to access this paper.")
+
+
+async def _authorize_download(paper_id: str, owner_id: Optional[str]) -> None:
+    """Verify caller owns the target paper before reading or regenerating export files."""
+    record = await get_paper_record(paper_id)
+    if record is not None:
+        _enforce_paper_ownership(record, owner_id)
+    elif owner_id is not None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+
 # ── Generate (SSE stream) ─────────────────────────────────────────────────────
 
 @router.post("/generate")
-async def generate_paper(paper_input: ResearchPaperInput):
+async def generate_paper(
+    paper_input: ResearchPaperInput,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
     """
     Streams pipeline progress as Server-Sent Events (SSE).
 
@@ -70,9 +96,10 @@ async def generate_paper(paper_input: ResearchPaperInput):
 
     The final event has stage="done" and data=GeneratedPaperResponse.
     """
+    owner_id, _is_auth = caller
 
     async def event_generator():
-        async for event in run_pipeline(paper_input):
+        async for event in run_pipeline(paper_input, user_id=owner_id):
             payload = json.dumps(event)
             yield f"data: {payload}\n\n"
 
@@ -99,8 +126,15 @@ def validate_paper_input(paper: ResearchPaperInput):
 # ── History ───────────────────────────────────────────────────────────────────
 
 @router.get("/history")
-async def get_history(limit: int = 20, skip: int = 0):
-    papers = await list_papers(limit=limit, skip=skip)
+async def get_history(
+    limit: int = 20,
+    skip: int = 0,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
+    owner_id, is_authenticated = caller
+    if not is_authenticated or not owner_id:
+        return {"papers": [], "count": 0}
+    papers = await list_papers(user_id=owner_id, limit=limit, skip=skip)
     return {"papers": papers, "count": len(papers)}
 
 
@@ -179,7 +213,11 @@ async def _ensure_export_file(paper_id: str, expected_path: Path) -> None:
 
 
 @router.get("/download/{paper_id}/docx")
-async def download_docx(paper_id: str):
+async def download_docx(
+    paper_id: str,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
+    await _authorize_download(paper_id, caller[0])
     path = _OUTPUT_DIR / paper_id / f"{paper_id}.docx"
     await _ensure_export_file(paper_id, path)
     if not path.exists():
@@ -192,7 +230,11 @@ async def download_docx(paper_id: str):
 
 
 @router.get("/download/{paper_id}/latex")
-async def download_latex(paper_id: str):
+async def download_latex(
+    paper_id: str,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
+    await _authorize_download(paper_id, caller[0])
     zip_path = _OUTPUT_DIR / paper_id / f"{paper_id}.zip"
     path = _OUTPUT_DIR / paper_id / f"{paper_id}.tex"
     if not zip_path.exists() and not path.exists():
@@ -213,7 +255,11 @@ async def download_latex(paper_id: str):
 
 
 @router.get("/download/{paper_id}/pdf")
-async def download_pdf(paper_id: str):
+async def download_pdf(
+    paper_id: str,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
+    await _authorize_download(paper_id, caller[0])
     path = _OUTPUT_DIR / paper_id / f"{paper_id}.pdf"
     await _ensure_export_file(paper_id, path)
     if not path.exists():
@@ -226,7 +272,11 @@ async def download_pdf(paper_id: str):
 
 
 @router.get("/download/{paper_id}/markdown")
-async def download_markdown(paper_id: str):
+async def download_markdown(
+    paper_id: str,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
+    await _authorize_download(paper_id, caller[0])
     path = _OUTPUT_DIR / paper_id / f"{paper_id}.md"
     await _ensure_export_file(paper_id, path)
     if not path.exists():
@@ -313,7 +363,11 @@ async def _rebuild_exports_and_review(
 
 
 @router.put("/{paper_id}", response_model=GeneratedPaperResponse)
-async def update_paper_sections(paper_id: str, req: PaperUpdateRequest):
+async def update_paper_sections(
+    paper_id: str,
+    req: PaperUpdateRequest,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
     """
     Save user edits as the single source of truth for every export.
     NEVER runs grounding rewrites on user-typed text; renumbers citations, drops
@@ -323,6 +377,7 @@ async def update_paper_sections(paper_id: str, req: PaperUpdateRequest):
     record = await get_paper_record(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(record, caller[0])
 
     paper_dict = record["paper"]
     old_sections = [DraftSection(**s) for s in paper_dict.get("sections", [])]
@@ -405,7 +460,11 @@ def _merge_reference_pool(paper_dict: Dict[str, Any], record: Dict[str, Any]) ->
 
 
 @router.post("/{paper_id}/regenerate-section", response_model=GeneratedPaperResponse)
-async def regenerate_paper_section(paper_id: str, req: RegenerateSectionRequest):
+async def regenerate_paper_section(
+    paper_id: str,
+    req: RegenerateSectionRequest,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
     """
     Re-run WriterAgent for one section only using the stored Fact Sheet and verified
     citation pool, applying strict grounding to the newly generated text while keeping
@@ -414,6 +473,7 @@ async def regenerate_paper_section(paper_id: str, req: RegenerateSectionRequest)
     record = await get_paper_record(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(record, caller[0])
     if not record.get("input_data"):
         raise HTTPException(status_code=400, detail="Original input facts unavailable for regeneration")
 
@@ -475,7 +535,11 @@ async def regenerate_paper_section(paper_id: str, req: RegenerateSectionRequest)
 
 
 @router.post("/{paper_id}/paraphrase-sentence", response_model=GeneratedPaperResponse)
-async def paraphrase_paper_sentence(paper_id: str, req: ParaphraseSentenceRequest):
+async def paraphrase_paper_sentence(
+    paper_id: str,
+    req: ParaphraseSentenceRequest,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
     """
     Paraphrase a single flagged sentence in the specified section (or Abstract)
     while keeping all other text and user edits untouched, then recompute
@@ -484,6 +548,7 @@ async def paraphrase_paper_sentence(paper_id: str, req: ParaphraseSentenceReques
     record = await get_paper_record(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(record, caller[0])
     if not record.get("input_data"):
         raise HTTPException(status_code=400, detail="Original input facts unavailable for paraphrasing")
 
@@ -570,11 +635,13 @@ async def upload_paper_figure(
     file: UploadFile = File(...),
     caption: str = Form("Uploaded figure"),
     section_name: str = Form("V. Results and Discussion"),
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
 ):
     """Upload PNG/JPG image (max 5 MB, max 10 per paper), strip metadata, auto-number."""
     record = await get_paper_record(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(record, caller[0])
 
     paper_dict = record["paper"]
     cur_figs = list(
@@ -621,11 +688,16 @@ async def upload_paper_figure(
 
 
 @router.put("/{paper_id}/figures/reorder", response_model=GeneratedPaperResponse)
-async def reorder_paper_figures(paper_id: str, req: FiguresReorderRequest):
+async def reorder_paper_figures(
+    paper_id: str,
+    req: FiguresReorderRequest,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
     """Reorder figures, update captions/sections, renumber Fig. 1..N & in-text refs."""
     record = await get_paper_record(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(record, caller[0])
 
     paper_dict = record["paper"]
     cur_figs = list(
@@ -666,11 +738,16 @@ async def reorder_paper_figures(paper_id: str, req: FiguresReorderRequest):
 
 
 @router.delete("/{paper_id}/figures/{figure_id}", response_model=GeneratedPaperResponse)
-async def remove_paper_figure(paper_id: str, figure_id: str):
+async def remove_paper_figure(
+    paper_id: str,
+    figure_id: str,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
     """Delete a figure, update Fig. N numbering and text references, and refresh exports."""
     record = await get_paper_record(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(record, caller[0])
 
     paper_dict = record["paper"]
     cur_figs = list(
@@ -716,11 +793,16 @@ async def remove_paper_figure(paper_id: str, figure_id: str):
 
 
 @router.put("/{paper_id}/diagram", response_model=GeneratedPaperResponse)
-async def update_paper_diagram(paper_id: str, req: DiagramSpecUpdate):
+async def update_paper_diagram(
+    paper_id: str,
+    req: DiagramSpecUpdate,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
     """Validate an edited diagram node/edge spec, re-render PNG, update figure & exports."""
     record = await get_paper_record(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(record, caller[0])
 
     raw_spec = {
         "diagram_type": normalize_diagram_type(req.diagram_type),
@@ -793,11 +875,13 @@ async def upload_custom_diagram(
     paper_id: str,
     file: UploadFile = File(...),
     caption: str = Form("System architecture diagram"),
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
 ):
     """Replace the generated system diagram with a user-uploaded PNG/JPG image."""
     record = await get_paper_record(paper_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(record, caller[0])
 
     raw_bytes = await file.read()
     try:
@@ -857,15 +941,26 @@ async def upload_custom_diagram(
 # NOTE: Wildcard routes /{paper_id} come LAST so they don't shadow /download/...
 
 @router.get("/{paper_id}")
-async def get_single_paper(paper_id: str):
+async def get_single_paper(
+    paper_id: str,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
     doc = await get_paper(paper_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Paper not found")
+    _enforce_paper_ownership(doc, caller[0])
     return doc
 
 
 @router.delete("/{paper_id}")
-async def delete_paper_record(paper_id: str):
+async def delete_paper_record(
+    paper_id: str,
+    caller: Tuple[Optional[str], bool] = Depends(resolve_caller_identity),
+):
+    doc = await get_paper(paper_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Paper not found or DB unavailable")
+    _enforce_paper_ownership(doc, caller[0])
     ok = await delete_paper(paper_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Paper not found or DB unavailable")

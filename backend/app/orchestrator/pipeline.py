@@ -69,6 +69,7 @@ _TIMEOUT = {
 
 async def run_pipeline(
     paper_input: ResearchPaperInput,
+    user_id: Optional[str] = None,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """
     Async generator that yields progress dicts and finally the full result.
@@ -283,6 +284,7 @@ async def run_pipeline(
             paper_id,
             {
                 "paper_id": paper_id,
+                "user_id": user_id,
                 "title": paper_input.title,
                 "input_data": paper_input.model_dump(),
                 "paper": response.model_dump(),

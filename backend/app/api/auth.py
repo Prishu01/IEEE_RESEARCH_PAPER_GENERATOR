@@ -14,7 +14,7 @@ import json
 import re
 import secrets
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 import uuid
 
 from fastapi import APIRouter, Header, HTTPException
@@ -28,6 +28,7 @@ router = APIRouter(prefix="/api/auth", tags=["Auth"])
 TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 _PBKDF2_ITERATIONS = 120_000
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_GUEST_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 # Fallback store used when MongoDB is unavailable (e.g. offline dev or unit tests)
 _MEMORY_USERS: Dict[str, Dict[str, Any]] = {}
@@ -227,3 +228,46 @@ async def current_user(authorization: Optional[str] = Header(default=None)):
 async def signout():
     """Stateless sign-out confirmation for client session cleanup."""
     return {"ok": True}
+
+
+def resolve_bearer_claims(
+    authorization: Optional[str] = None,
+    token_param: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Extract and verify Bearer JWT-like claims if a token was provided; return None if absent."""
+    token = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    elif token_param:
+        token = str(token_param).strip()
+
+    if not token:
+        return None
+
+    claims = _verify_token(token)
+    if not claims or not claims.get("sub"):
+        raise HTTPException(status_code=401, detail="Session expired or invalid token.")
+    return claims
+
+
+def resolve_caller_identity(
+    authorization: Optional[str] = Header(default=None),
+    x_guest_session: Optional[str] = Header(default=None, alias="X-Guest-Session"),
+    token: Optional[str] = None,
+) -> Tuple[Optional[str], bool]:
+    """
+    Resolve caller ownership identity:
+      - Signed-in user: (user_id, True)
+      - Anonymous guest with valid X-Guest-Session: (f"guest:{session_id}", False)
+      - Direct unauthenticated client: (None, False)
+    """
+    claims = resolve_bearer_claims(authorization, token)
+    if claims and claims.get("sub"):
+        return str(claims["sub"]), True
+
+    if x_guest_session:
+        guest_id = str(x_guest_session).strip()
+        if _GUEST_SESSION_RE.match(guest_id):
+            return f"guest:{guest_id}", False
+
+    return None, False

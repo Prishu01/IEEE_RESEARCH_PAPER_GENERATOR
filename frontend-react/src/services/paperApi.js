@@ -3,7 +3,58 @@
  * Connects to the FastAPI backend via Vite's proxy (or directly).
  */
 
+import { getStoredAuth } from './authApi';
+
 const API_BASE = '/papers';
+const GUEST_SESSION_KEY = 'ieee-guest-session';
+
+export function getGuestSessionId() {
+  try {
+    let id = sessionStorage.getItem(GUEST_SESSION_KEY);
+    if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        id = crypto.randomUUID().replace(/[^A-Za-z0-9_-]/g, '');
+      } else {
+        id = `g_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      }
+      sessionStorage.setItem(GUEST_SESSION_KEY, id);
+    }
+    return id;
+  } catch (_) {
+    return 'guest_fallback_session';
+  }
+}
+
+export function getAuthHeaders() {
+  const { token } = getStoredAuth();
+  if (token) {
+    return { Authorization: `Bearer ${token}` };
+  }
+  return { 'X-Guest-Session': getGuestSessionId() };
+}
+
+export async function downloadPaperFile(url, filename) {
+  const res = await fetch(url, {
+    headers: { ...getAuthHeaders() },
+  });
+  if (!res.ok) {
+    let detail = `Download failed (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      if (err?.detail) detail = err.detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+}
 
 /**
  * Validate paper input against the backend schema.
@@ -15,7 +66,7 @@ export async function validatePaper(payload) {
   try {
     const res = await fetch(`${API_BASE}/validate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(payload),
     });
 
@@ -71,7 +122,7 @@ export async function generatePaperStream(payload, onEvent, onError, signal) {
   try {
     const res = await fetch(`${API_BASE}/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(payload),
       signal,
     });
@@ -121,7 +172,10 @@ export async function generatePaperStream(payload, onEvent, onError, signal) {
  * GET /papers/history
  */
 export async function fetchHistory(limit = 50, signal) {
-  const res = await fetch(`${API_BASE}/history?limit=${limit}`, { signal });
+  const res = await fetch(`${API_BASE}/history?limit=${limit}`, {
+    headers: { ...getAuthHeaders() },
+    signal,
+  });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
@@ -135,6 +189,7 @@ export async function fetchHistory(limit = 50, signal) {
 export async function deleteHistoryPaper(paperId) {
   const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}`, {
     method: 'DELETE',
+    headers: { ...getAuthHeaders() },
   });
   if (!res.ok) {
     throw new Error(`Delete failed (HTTP ${res.status})`);
@@ -149,7 +204,7 @@ export async function deleteHistoryPaper(paperId) {
 export async function updatePaperSections(paperId, payload) {
   const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
@@ -170,7 +225,7 @@ export async function updatePaperSections(paperId, payload) {
 export async function regeneratePaperSection(paperId, sectionName) {
   const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}/regenerate-section`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ section_name: sectionName }),
   });
   if (!res.ok) {
@@ -191,6 +246,7 @@ export async function uploadPaperFigure(paperId, file, caption, sectionName) {
   fd.append('section_name', sectionName);
   const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}/figures`, {
     method: 'POST',
+    headers: { ...getAuthHeaders() },
     body: fd,
   });
   if (!res.ok) {
@@ -207,7 +263,7 @@ export async function uploadPaperFigure(paperId, file, caption, sectionName) {
 export async function reorderPaperFigures(paperId, figures) {
   const res = await fetch(`${API_BASE}/${encodeURIComponent(paperId)}/figures/reorder`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ figures }),
   });
   if (!res.ok) {
@@ -224,7 +280,10 @@ export async function reorderPaperFigures(paperId, figures) {
 export async function deletePaperFigure(paperId, figureId) {
   const res = await fetch(
     `${API_BASE}/${encodeURIComponent(paperId)}/figures/${encodeURIComponent(figureId)}`,
-    { method: 'DELETE' },
+    {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    },
   );
   if (!res.ok) {
     let detail = `Delete figure failed (HTTP ${res.status})`;
@@ -242,7 +301,7 @@ export async function updatePaperDiagram(paperId, spec) {
     `${API_BASE}/${encodeURIComponent(paperId)}/diagram`,
     {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(spec),
     },
   );
@@ -266,6 +325,7 @@ export async function uploadCustomDiagram(paperId, file, caption = '') {
     `${API_BASE}/${encodeURIComponent(paperId)}/diagram/upload`,
     {
       method: 'POST',
+      headers: { ...getAuthHeaders() },
       body: fd,
     },
   );
@@ -285,7 +345,7 @@ export async function paraphraseSentence(paperId, sectionName, sentence) {
     `${API_BASE}/${encodeURIComponent(paperId)}/paraphrase-sentence`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         section_name: sectionName,
         sentence,

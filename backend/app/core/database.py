@@ -37,6 +37,12 @@ async def connect_db() -> None:
         _client = AsyncIOMotorClient(settings.mongo_uri, **kwargs)
         # Verify connection
         await _client.admin.command("ping")
+        try:
+            await _client[settings.mongo_db_name]["papers"].create_index(
+                [("user_id", 1), ("created_at", -1)]
+            )
+        except Exception as idx_exc:
+            logger.warning("Could not create papers index: %s", idx_exc)
         logger.info("Connected to MongoDB at %s", _mask_mongo_uri(settings.mongo_uri))
     except Exception as exc:
         logger.warning("MongoDB not available (%s). History features disabled.", exc)

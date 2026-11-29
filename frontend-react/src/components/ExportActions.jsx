@@ -1,4 +1,6 @@
-import { Download, FileText, Code, BookOpen, ExternalLink } from 'lucide-react';
+import { useState } from 'react';
+import { Download, FileText, Code, BookOpen, AlertCircle } from 'lucide-react';
+import { downloadPaperFile } from '../services/paperApi';
 
 const EXPORT_BUTTONS = [
   {
@@ -48,6 +50,21 @@ const EXPORT_BUTTONS = [
 ];
 
 export default function ExportActions({ paper }) {
+  const [downloadingId, setDownloadingId] = useState('');
+  const [downloadError, setDownloadError] = useState('');
+
+  const handleDownload = async (id, url, filename) => {
+    setDownloadError('');
+    setDownloadingId(id);
+    try {
+      await downloadPaperFile(url, filename);
+    } catch (err) {
+      setDownloadError(err.message || 'Download failed.');
+    } finally {
+      setDownloadingId('');
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="export-grid">
@@ -59,16 +76,20 @@ export default function ExportActions({ paper }) {
 
         const isAvailable = !!url;
         const isDisabled = !isAvailable;
-        const sublabel = btn.id === 'pdf' && paper
-          ? (paper.pdf_method === 'pdflatex' ? 'Compiled via pdflatex (LaTeX)' : 'Built via ReportLab fallback')
-          : btn.sublabel;
+        const isBusy = downloadingId === btn.id;
+        const sublabel = isBusy
+          ? 'Preparing download…'
+          : btn.id === 'pdf' && paper
+            ? (paper.pdf_method === 'pdflatex' ? 'Compiled via pdflatex (LaTeX)' : 'Built via ReportLab fallback')
+            : btn.sublabel;
 
         if (isAvailable) {
           return (
-            <a
+            <button
               key={btn.id}
-              href={url}
-              download={btn.filename}
+              type="button"
+              disabled={isBusy}
+              onClick={() => handleDownload(btn.id, url, btn.filename)}
               className="export-btn-card"
               aria-label={btn.label}
             >
@@ -80,7 +101,7 @@ export default function ExportActions({ paper }) {
               </div>
               <div className="export-btn-label">{btn.label}</div>
               <div className="export-btn-sublabel">{sublabel}</div>
-            </a>
+            </button>
           );
         }
 
@@ -103,6 +124,12 @@ export default function ExportActions({ paper }) {
         );
       })}
       </div>
+      {downloadError && (
+        <div className="error-banner" role="alert" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <AlertCircle size={15} style={{ flexShrink: 0 }} />
+          <span>{downloadError}</span>
+        </div>
+      )}
       {paper && paper.pdf_method !== 'pdflatex' && paper.pdf_fallback_reason && (
         <div
           role="status"

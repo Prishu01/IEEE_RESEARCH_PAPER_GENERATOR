@@ -13,13 +13,22 @@ from app.core.database import get_db
 logger = logging.getLogger(__name__)
 
 
-async def list_papers(limit: int = 20, skip: int = 0) -> list[dict]:
+async def list_papers(
+    user_id: Optional[str],
+    limit: int = 20,
+    skip: int = 0,
+) -> list[dict]:
+    if not user_id:
+        return []
+
+    from app.services.paper_store import list_memory_papers_for_user
+
     db = get_db()
     if db is None:
-        return []
+        return list_memory_papers_for_user(user_id, limit=limit, skip=skip)
     try:
         cursor = db["papers"].find(
-            {},
+            {"user_id": user_id},
             {
                 "_id": 1,
                 "title": 1,
@@ -36,7 +45,7 @@ async def list_papers(limit: int = 20, skip: int = 0) -> list[dict]:
         return docs
     except Exception as exc:
         logger.warning("list_papers error: %s", exc)
-        return []
+        return list_memory_papers_for_user(user_id, limit=limit, skip=skip)
 
 
 async def get_paper(paper_id: str) -> Optional[dict]:

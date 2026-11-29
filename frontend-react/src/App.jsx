@@ -452,6 +452,20 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    if (!sidebarOpen) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sidebarOpen]);
+
   const navigate = useCallback((page) => {
     setActivePage(page);
     if (page === 'history' && window.location.pathname !== '/history') {
@@ -468,6 +482,7 @@ export default function App() {
   const handleAuthSuccess = useCallback((token, user) => {
     saveStoredAuth(token, user);
     sessionStorage.removeItem('ieee-guest-mode');
+    sessionStorage.removeItem('ieee-guest-session');
     setAuthToken(token);
     setAuthUser(user);
     setGuestMode(false);
@@ -498,6 +513,8 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     await signOut(authToken);
     sessionStorage.removeItem('ieee-guest-mode');
+    sessionStorage.removeItem('ieee-guest-session');
+    setSidebarOpen(false);
     setAuthToken('');
     setAuthUser(null);
     setGuestMode(false);
@@ -520,9 +537,20 @@ export default function App() {
     );
   }
 
+  const sessionKey = authUser?.user_id || 'guest';
+
   const renderPage = () => {
-    if (activePage === 'generate') return <GeneratePage />;
-    if (activePage === 'history') return <HistoryPage onNewPaper={() => navigate('generate')} />;
+    if (activePage === 'generate') return <GeneratePage key={sessionKey} />;
+    if (activePage === 'history') {
+      return (
+        <HistoryPage
+          key={sessionKey}
+          user={authUser}
+          onNewPaper={() => navigate('generate')}
+          onOpenAuth={handleOpenAuth}
+        />
+      );
+    }
     return <PlaceholderPage page={activePage} />;
   };
 
