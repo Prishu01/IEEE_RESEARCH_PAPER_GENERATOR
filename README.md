@@ -328,5 +328,12 @@ Open either **http://localhost:5173** (dev) or **http://localhost:8000** (prod) 
 | Name | Roll No. | Role |
 |---|---|---|
 | **Rishu Pandey** | 0187AS231046 | Team Lead |
+| **Deepika Vishwakarma ** | 0187AS231015 | UI&UX |
+| **Rahul Kushwaha** | 0187AS231042 | Frontend |
+| **Priyanka Vishwakarma** | 0187AS231041 | Research & Development |
+
+
+
+
 
 **Guided by:** Dr. Vasima Khan · Prof. Sonali Zunke
